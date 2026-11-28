@@ -26,6 +26,7 @@ blobgate:
     limits: {memory: 512Mi}
 
 # The secrets, when the chart is to make the Secret named in `blobgate.existingSecret`. Nothing is generated at render time.
+# Every one must be random text, not a word or a phrase (only the length is checked): make each with `openssl rand -hex 32`, once, and keep it.
 #   shards       the secret each core signs its calls with (the key `shard-<shard>` is also made, for the core's `storage.tokenSecret`)
 #   adminToken   the operator's token for /v1/admin/stores... (at least 16 characters); the core does not hold it
 #   sealKey      the key the stores' secrets are sealed under in the database (at least 16 characters); keep it apart from the database and its backups

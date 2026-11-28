@@ -499,9 +499,17 @@ Measured on the TESTING cluster (the core's `VmRSS` read through an ephemeral co
 
 The object stores of a shard are the storage service's (blobgate, D-116, docs/storage-module.md); the chart `deploy/charts/cinim-storage` installs it into the namespace of the shard, with Garage (D-46), or stores that are already there (`stores.external`), or a mirror of servers that rclone can talk to (`stores.mirrors`). blobgate is a dependency of the chart: its image is `ghcr.io/zystem/blobgate` (the version of its chart, `Chart.yaml`), its chart archive is kept in `deploy/charts/cinim-storage/charts/`, and nothing of it is built here. A new version is a change of `version` under `dependencies` in `Chart.yaml`, `helm dependency update deploy/charts/cinim-storage`, and the same version in the `FROM ghcr.io/zystem/blobgate:<version>` line of `tools/image/Dockerfile.test` (Renovate does all three, `renovate.json`: the helm manager and the Dockerfile manager).
 
+Every secret (of a shard, the admin token, the seal key) **must be random text, not a word or a phrase**: the service checks only the length, and makes the seal key into an AES key with one SHA-256. Make each one with `openssl rand -hex 32`, once, and keep it: give the same values again at an upgrade, because another seal key cannot read what the first one sealed.
+
+```bash
+openssl rand -hex 32
+```
+
+It prints 64 hexadecimal characters; run it once for each secret and put them where `<random>` stands:
+
 ```bash
 helm install cinim-storage deploy/charts/cinim-storage -n cinim-001 \
-  --set secrets.shards.001=<16+ characters> --set secrets.adminToken=<16+> --set secrets.sealKey=<16+> \
+  --set secrets.shards.001=<random> --set secrets.adminToken=<random> --set secrets.sealKey=<random> \
   --set stores.garage.enabled=true
 ```
 
