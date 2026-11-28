@@ -93,15 +93,23 @@ const failing* = {clOurs, clNimgrpc, clTest}
 
 proc isRace*(r: Report): bool = r.what in ["data race", "heap-use-after-free", "data race on vptr (ctor/dtor vs virtual call)"] or r.what.startsWith("data race")
 
-proc summarize*(text: string): tuple[counts: Table[string, int], failing: int, lines: seq[string]] =
+proc rawReports(text: string): seq[string] =
+  ## the text of every report as it was printed, in the order of `parseReports`
+  for chunk in text.split("WARNING: ThreadSanitizer: ")[1 .. ^1]:
+    result.add "WARNING: ThreadSanitizer: " & chunk.split("SUMMARY:")[0].strip(leading = false)
+
+proc summarize*(text: string): tuple[counts: Table[string, int], failing: int, lines, full: seq[string]] =
   var seen = initCountTable[string]()
-  for r in parseReports(text):
+  let raw = rawReports(text)
+  for i, r in parseReports(text):
     if not r.isRace:
       result.counts.mgetOrPut(r.what, 0).inc
       continue
     let c = classify(r)
     result.counts.mgetOrPut($c, 0).inc
-    if c in failing: inc result.failing
+    if c in failing:
+      inc result.failing
+      result.full.add raw[i]
     let pair = $c & ": " & r.accesses.mapIt((let o = origin(it); it.thread & " " & o.fn.split("::")[^1].split('(')[0] & "@" & o.path.extractFilename & ":" & $o.line)).join(" || ")
     seen.inc pair
   for pair, n in seen.pairs: result.lines.add align($n, 3) & " " & pair
@@ -110,7 +118,7 @@ proc summarize*(text: string): tuple[counts: Table[string, int], failing: int, l
 when isMainModule:
   var bad = false
   var total = initTable[string, int]()
-  var lines: seq[string]
+  var lines, full: seq[string]
   for log in commandLineParams():
     let s = summarize(readFile(log))
     if s.counts.len > 0:
@@ -121,10 +129,16 @@ when isMainModule:
       cs.sort()
       echo log.extractFilename.alignLeft(44), cs.join("  ")
     if s.failing > 0: bad = true
+    full.add s.full
     if s.failing > 0 or getEnv("TSAN_SHOW").len > 0: lines.add s.lines
   var ts: seq[string]
   for k, v in total.pairs: ts.add k & "=" & $v
   ts.sort()
   echo "TOTAL ", ts.join("  ")
   for l in lines: echo l
+  # last, so that the tail of a log shows them: the first two reports that fail the file, whole (an access whose stack was not restored is why they are needed)
+  for i, r in full:
+    if i >= 2: break
+    for k, l in r.splitLines:
+      if k < 80: echo l
   quit(if bad: 1 else: 0)

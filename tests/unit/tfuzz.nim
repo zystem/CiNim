@@ -7,7 +7,7 @@
 ##   * the Protobuf of a peer (the report of a controller, the hello of a conductor), through the library that the core uses.
 ## CINIM_FUZZ_ITERATIONS (default 20 000 inputs for each parser) and CINIM_FUZZ_SEED are in tests/support/fuzz.nim; under AddressSanitizer a memory error is a failure too.
 ## A find is kept as a file in tests/fuzz/regressions/<target>/ (the input that the fuzzer printed or libFuzzer saved): it is run first, every time.
-import std/[unittest, os, strutils, sequtils]
+import std/[unittest, os, strutils, sequtils, posix]
 import common/ldapclient
 import ../support/fuzz
 import ../fuzz/targets
@@ -34,6 +34,20 @@ suite "SEC-009 the parsers of bytes that something else wrote":
           echo "  the seed of ", t.name, " is refused: ", hex(s)
           fail()
       settle(t.name, run[NoException](seeds, t.call), mustRefuseChanged = t.strict)
+
+suite "SEC-009 the checks of the cache targets":
+  test "SEC-009 a scratch directory with the setgid bit (the volume of a Pod with fsGroup) is not a find: the directories under it inherit the bit":
+    let base = (if dirExists("/dev/shm"): "/dev/shm" else: getTempDir()) / ("cinim-fuzz-sgid-" & $getCurrentProcessId())
+    createDir(base)
+    defer: removeDir(base)
+    check chmod(base.cstring, Mode(0o2775)) == 0
+    let before = getEnv("FUZZ_TMPDIR")
+    putEnv("FUZZ_TMPDIR", base)
+    defer:
+      if before.len > 0: putEnv("FUZZ_TMPDIR", before) else: delEnv("FUZZ_TMPDIR")
+    for t in allTargets():
+      if t.name.startsWith("cache_"):
+        for s in t.seeds: discard t.call(s)      # a check that fails here raises
 
 suite "SEC-009 limits that a fuzzer found":
   test "SEC-009 a filter that nests a hundred thousand levels is refused with an LdapError, not a crash of the stack":

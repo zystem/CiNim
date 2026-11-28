@@ -100,7 +100,7 @@ tools/proto/nim_flatten.sh build/nimproto
 for v in $(env | grep -o '^CICD_[A-Z_]*'); do unset "$v"; done
 rc=0
 CINIM_TEST_TSAN=1 CINIM_TEST_NICE=10 CINIM_RQLITE_BIN="$(command -v rqlited)" tools/test/run.sh -j "${TEST_JOBS:-2}" tests/unit/thttpguard.nim tests/unit/tids.nim tests/unit/thubmetrics.nim tests/unit/tshimgrpc.nim tests/unit/trepository.nim tests/integration/tconductorhub.nim tests/unit/tcorechannel.nim tests/unit/tworkkick.nim tests/integration/thttp.nim tests/unit/ttransitclient.nim tests/integration/toidc.nim tests/unit/tshmq.nim tests/integration/tstream.nim tests/unit/tpwcheck.nim tests/integration/trunlog.nim tests/integration/trqlite.nim tests/integration/tconductor.nim tests/unit/thsmgate_tls.nim tests/unit/tlogcollector.nim tests/integration/tvcsapprove.nim tests/integration/tauditexport.nim tests/integration/tprstatus.nim tests/integration/tmastersecret.nim tests/integration/tshimdirect.nim tests/integration/tstorageproc.nim || rc=$?
-for log in $(grep '^FAIL' build/test-logs/summary.txt 2>/dev/null | sed 's/.*(\(.*\))$/\1/'); do echo "=== $log"; tail -n 40 "$log"; done
+for log in $(grep '^FAIL' build/test-logs/summary.txt 2>/dev/null | sed 's/.*(\(.*\))$/\1/'); do echo "=== $log"; tail -n 200 "$log"; done
 exit $rc
 ]]
 

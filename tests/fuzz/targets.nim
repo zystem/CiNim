@@ -135,10 +135,14 @@ proc unpackChecked(archive: string): bool =
     for k in walkDir(dir):
       doAssert k.path.extractFilename in ["root", "sentinel", "in.cache"], "something was made outside the root: " & k.path.extractFilename
     doAssert readFile(dir / "sentinel") == "keep"
+    # a directory made under a setgid directory has the bit without anyone asking for it (the volume of a Pod with fsGroup: /dev/shm there), so for directories it is not the archive's work
+    var rootInfo: Stat
+    let inherited = if lstat(root.cstring, rootInfo) == 0: rootInfo.st_mode.uint32 and 0o2000'u32 else: 0'u32
     for path in walkDirRec(root, yieldFilter = {pcFile, pcDir, pcLinkToFile, pcLinkToDir}, followFilter = {}):
       var info: Stat
       if lstat(path.cstring, info) == 0:
-        doAssert (info.st_mode.uint32 and 0o7000'u32) == 0, "a setuid, setgid or sticky bit was set on " & path
+        let allowed = if S_ISDIR(info.st_mode): inherited else: 0'u32
+        doAssert (info.st_mode.uint32 and 0o7000'u32 and not allowed) == 0, "a setuid, setgid or sticky bit was set on " & path
         if S_ISLNK(info.st_mode):
           let target = expandSymlink(path)
           let resolved = normalizedPath(parentDir(path) / target)

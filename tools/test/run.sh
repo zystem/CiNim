@@ -47,7 +47,7 @@ if [ "${CINIM_TEST_TSAN:-0}" = 1 ]; then asan=1; san=thread; sandir=tsan; fi    
 if [ "$asan" = 1 ]; then
   sh tools/test/check-mmap-rnd.sh || exit 2
   export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=1}
-  export TSAN_OPTIONS=${TSAN_OPTIONS:-halt_on_error=0:exitcode=66:history_size=4:second_deadlock_stack=1}
+  export TSAN_OPTIONS=${TSAN_OPTIONS:-halt_on_error=0:exitcode=66:history_size=7:second_deadlock_stack=1}
   mkdir -p build/tests-$sandir build/nimcache-$sandir
   # the classifier of the reports of ThreadSanitizer (tools/test/tsanreport.nim): a race of an HTTP library is told and does not fail a file, one with a frame of ours does
   [ "$san" = thread ] && { nim c --hints:off --warnings:off -d:release --nimcache:build/nimcache-tsanreport -o:build/tsanreport tools/test/tsanreport.nim >/dev/null 2>&1 || { echo "run.sh: tools/test/tsanreport.nim does not compile" >&2; exit 2; }; }

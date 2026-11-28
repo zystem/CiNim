@@ -104,5 +104,13 @@ suite "E-004 the classifier of ThreadSanitizer reports":
     check s.counts["guildenstern"] == 1 and s.counts["ours"] == 1 and s.counts["runtime"] == 1 and s.counts["thread leak"] == 1
     check s.failing == 1
 
+  test "E-004 a report that fails the file is kept whole, so that the end of the log says what raced; a library's race is not":
+    let s = summarize(guildenstern & ours & runtimeOnly)
+    check s.full.len == 1
+    check s.full[0].startsWith("WARNING: ThreadSanitizer: ")
+    check "SUMMARY:" notin s.full[0]
+    for p in parseReports(ours)[0].accesses:
+      for f in p.frames: check f.fn.split('(')[0] in s.full[0]
+
   test "a log with no report is nothing":
     check summarize("[OK] a test\n[Summary] 3 tests run: 3 OK\n").counts.len == 0
