@@ -139,6 +139,6 @@ when isMainModule:
   # last, so that the tail of a log shows them: the first two reports that fail the file, whole (an access whose stack was not restored is why they are needed)
   for i, r in full:
     if i >= 2: break
-    for k, l in r.splitLines:
+    for k, l in r.splitLines.toSeq:
       if k < 80: echo l
   quit(if bad: 1 else: 0)
