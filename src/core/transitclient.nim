@@ -13,6 +13,7 @@
 ## (the image is). Through a proxy (`proxy`, CONNECT) the TLS still runs from the core to the service; the proxy sees only the address and the bytes (needs Nim >= 2.2.8: the httpclient of 2.2.6 writes a wrong request line inside the tunnel, nim-lang/Nim#25319). The service ignores the token a Vault client sends; a Vault or an OpenBao wants one (`tokenFile`).
 import std/[json, httpclient, strutils, net, base64]
 import kekprovider
+import ../common/tlsctx
 
 static:
   # the request line of an https request through an HTTP proxy is wrong in 2.2.6 (the server answers 400); keep it out of the build
@@ -28,16 +29,22 @@ type
     proxy*: string                   ## an HTTP proxy that takes CONNECT, http://host:port (empty: none); the TLS and the certificates are still the core's and the service's, end to end
     timeoutMs*: int
 
-proc newClient(cfg: TransitConfig): HttpClient =
+type Client = object
+  http: HttpClient
+  when defined(ssl):
+    tls: TlsContext          ## none for plain http; it goes with the client (NFR-013)
+
+proc newClient(cfg: TransitConfig): Client =
   let timeout = if cfg.timeoutMs > 0: cfg.timeoutMs else: 5000
   let proxy = if cfg.proxy.len > 0: newProxy(cfg.proxy) else: nil
   when defined(ssl):
     if cfg.url.startsWith("https://"):
-      let ctx = newContext(verifyMode = CVerify_Peer, caFile = cfg.ca, certFile = cfg.cert, keyFile = cfg.key)
-      return newHttpClient(timeout = timeout, sslContext = ctx, proxy = proxy)
+      var client = Client(tls: newTlsContext(verifyMode = CVerify_Peer, caFile = cfg.ca, certFile = cfg.cert, keyFile = cfg.key))
+      client.http = newHttpClient(timeout = timeout, sslContext = client.tls.sslContext, proxy = proxy)
+      return client
   else:
     if cfg.url.startsWith("https://"): raise newException(ValueError, "https needs a core built with -d:ssl")
-  newHttpClient(timeout = timeout, proxy = proxy)
+  Client(http: newHttpClient(timeout = timeout, proxy = proxy))
 
 type Answer = tuple[code: int, body: JsonNode, retryHeader, error, raw: string]       ## code 0: no answer at all; raw: the start of the body as it came
 
@@ -45,14 +52,14 @@ func path(cfg: TransitConfig; op: string): string =
   "/v1/" & (if cfg.mount.len > 0: cfg.mount else: "transit") & "/" & op & "/" & cfg.keyName
 
 proc call(cfg: TransitConfig; meth: HttpMethod; path: string; body: JsonNode = nil): Answer =
-  var c: HttpClient
+  var c: Client
   try:
     c = newClient(cfg)
-    c.headers = newHttpHeaders({"Content-Type": "application/json"})
+    c.http.headers = newHttpHeaders({"Content-Type": "application/json"})
     if cfg.tokenFile.len > 0:
-      try: c.headers["X-Vault-Token"] = readFile(cfg.tokenFile).strip
+      try: c.http.headers["X-Vault-Token"] = readFile(cfg.tokenFile).strip
       except IOError: return (0, nil, "", "cannot read the token file " & cfg.tokenFile, "")
-    let r = c.request(cfg.url.strip(chars = {'/'}) & path, httpMethod = meth, body = (if body == nil: "" else: $body))
+    let r = c.http.request(cfg.url.strip(chars = {'/'}) & path, httpMethod = meth, body = (if body == nil: "" else: $body))
     result.code = r.code.int
     result.raw = r.body[0 ..< min(r.body.len, 400)]
     result.body = try: parseJson(r.body) except JsonParsingError: newJObject()
@@ -60,7 +67,7 @@ proc call(cfg: TransitConfig; meth: HttpMethod; path: string; body: JsonNode = n
   except CatchableError as e:
     result.error = e.msg
   finally:
-    if c != nil: c.close()
+    if c.http != nil: c.http.close()
 
 func failure(a: Answer): tuple[retry: bool, error: string] =
   if a.code == 0: return (true, "the key service does not answer (" & a.error & ")")

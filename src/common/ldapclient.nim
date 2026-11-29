@@ -8,6 +8,7 @@
 ## An LDAP bind with a name and an EMPTY password is, by the protocol, an anonymous bind that succeeds (RFC 4513 5.1.2): `bindSimple` refuses an empty password, so that "the password is
 ## right" can never mean "the server let anyone in".
 import std/[net, strutils, os, hashes, nativesockets]
+import tlsctx
 
 type
   LdapError* = object of CatchableError
@@ -30,6 +31,8 @@ type
     sock: Socket
     msgId: int
     timeoutMs: int
+    when defined(ssl):
+      tls: TlsContext          ## of ldaps and StartTLS; it goes with the connection (NFR-013)
 
   Scope* = enum
     scBase = 0, scOne = 1, scSub = 2
@@ -282,9 +285,9 @@ proc checkLdapUrl*(url: string) =
   discard parseUrl(url)
 
 when defined(ssl):
-  proc tlsContext(caPem: string; insecure: bool): SslContext =
-    if insecure: return newContext(verifyMode = CVerifyNone)
-    if caPem.len == 0: return newContext(verifyMode = CVerifyPeer)
+  proc tlsContext(caPem: string; insecure: bool): TlsContext =
+    if insecure: return newTlsContext(verifyMode = CVerifyNone)
+    if caPem.len == 0: return newTlsContext(verifyMode = CVerifyPeer)
     # the CA is text in the settings; the library wants a file: kept under a name made of the text, so that the same CA is one file
     let dir = getTempDir() / "cinim-ldap-ca"
     createDir(dir)
@@ -293,7 +296,7 @@ when defined(ssl):
       let tmp = path & "." & $getCurrentProcessId()
       writeFile(tmp, caPem)
       moveFile(tmp, path)
-    newContext(verifyMode = CVerifyPeer, caFile = path)
+    newTlsContext(verifyMode = CVerifyPeer, caFile = path)
 
 proc sendAll(c: LdapConn; data: string) =
   try: c.sock.send(data)
@@ -345,8 +348,8 @@ proc openLdap*(s: LdapSettings): LdapConn =
   try:
     if u.tls:
       when defined(ssl):
-        let ctx = tlsContext(s.caPem, s.insecureTls)
-        wrapConnectedSocket(ctx, sock, handshakeAsClient, (if s.insecureTls: "" else: u.host))       # no name given, no name checked (the library checks it whenever it has one)
+        result.tls = tlsContext(s.caPem, s.insecureTls)
+        wrapConnectedSocket(result.tls.sslContext, sock, handshakeAsClient, (if s.insecureTls: "" else: u.host))       # no name given, no name checked (the library checks it whenever it has one)
       else:
         raise newException(LdapError, "ldaps:// needs a core built with TLS (-d:ssl)")
     elif s.startTls:
@@ -357,8 +360,8 @@ proc openLdap*(s: LdapSettings): LdapConn =
         if a.op != tExtResp: raise newException(LdapError, "the directory did not answer StartTLS as it should")
         let res = parseResult(a.body)
         if res.code != 0: raise newException(LdapError, "the directory refused StartTLS (" & $res.code & " " & res.message & ")")
-        let ctx = tlsContext(s.caPem, s.insecureTls)
-        wrapConnectedSocket(ctx, sock, handshakeAsClient, (if s.insecureTls: "" else: u.host))       # no name given, no name checked (the library checks it whenever it has one)
+        result.tls = tlsContext(s.caPem, s.insecureTls)
+        wrapConnectedSocket(result.tls.sslContext, sock, handshakeAsClient, (if s.insecureTls: "" else: u.host))       # no name given, no name checked (the library checks it whenever it has one)
       else:
         raise newException(LdapError, "StartTLS needs a core built with TLS (-d:ssl)")
   except CatchableError as e:
@@ -374,6 +377,7 @@ proc close*(c: LdapConn) =
   try: c.sock.close()
   except CatchableError: discard
   c.sock = nil
+  when defined(ssl): c.tls = default(TlsContext)       # not only when the object is collected
 
 proc bindSimple*(c: LdapConn; dn, password: string) =
   ## a bind with a name and a password. Raises LdapAuthError when the server says the credentials are wrong, LdapError for anything else; an empty password is refused here.

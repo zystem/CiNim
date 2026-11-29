@@ -3,7 +3,7 @@
 ## in-cluster client in the user's k8s-image-availability-exporter) instead of the C client of the job controller, which would pull
 ## libcurl and a second TLS stack into the static core. The transport is a parameter so the tests run without a cluster.
 import std/[json, httpclient, net, os, strutils, uri]
-import ../common/httpguard
+import ../common/[httpguard, tlsctx]
 
 const
   saDir = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -101,10 +101,12 @@ proc remove*(k: KubeApi; kind, namespace, name: string): KubeResult =
   else: KubeResult(outcome: oFailed, code: r.code, detail: message(r.body, r.code))
 
 when defined(ssl):
-  proc inClusterTransport(host, port, tokenFile, caFile: string): KubeTransport =
+  proc httpsTransport*(host, port, tokenFile, caFile: string): KubeTransport =
+    ## the transport of `inCluster`: the Kubernetes API over TLS, checked against `caFile`, with the token of `tokenFile`
     result = proc (meth, path, body: string): tuple[code: int, body: string] =
       # the token is read on every request: a projected ServiceAccount token is rotated by the kubelet (about hourly)
-      let client = newHttpClient(timeout = 15000, sslContext = newContext(verifyMode = CVerify_Peer, caFile = caFile))
+      let tls = newTlsContext(verifyMode = CVerify_Peer, caFile = caFile)      # destroyed at the end of this request (NFR-013), after the client is closed
+      let client = newHttpClient(timeout = 15000, sslContext = tls.sslContext)
       defer: client.close()
       client.headers = newHttpHeaders({"Authorization": "Bearer " & readFile(tokenFile).strip, "Content-Type": "application/json",
                                        "Accept": "application/json"})
@@ -122,7 +124,7 @@ proc inCluster*(): KubeApi =
     let host = getEnv("KUBERNETES_SERVICE_HOST")
     let port = getEnv("KUBERNETES_SERVICE_PORT", "443")
     if host.len == 0 or not fileExists(saDir / "token") or not fileExists(saDir / "ca.crt"): return
-    KubeApi(transport: inClusterTransport(if ':' in host: "[" & host & "]" else: host, port, saDir / "token", saDir / "ca.crt"))
+    KubeApi(transport: httpsTransport(if ':' in host: "[" & host & "]" else: host, port, saDir / "token", saDir / "ca.crt"))
   else:
     KubeApi()
 
