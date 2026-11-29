@@ -30,7 +30,18 @@ A handler that fails with an exception that is not a `GrpcError` is told to the 
 anywhere unless the server has a hook. Every server of the platform (the four channels of the shims and the push channel) has `logHandlerError` of `common/corechannel.nim`, which writes one line to the log of the process, `grpc: handler <method> failed: <kind of the exception>: <text, one line, up to 300 characters>`, and counts it
 (`handlerErrors`). Test: `tests/unit/tcorechannel.nim`.
 
-Build: nimgrpc is a nimble package (`requires "nimgrpc >= 0.6.0"` in `cinim.nimble`; the repository is `zystem/nimgrpc`, the modules are `nimgrpc`: `import nimgrpc`; version 0.6.0 was used). It needs a
+Limits of the core's servers (nimgrpc 0.9.0, 2026-11-29): the core sets none of them, so the library's defaults apply, and changing one is a change of the code (`startShimServer` in `core/grpcserve.nim`, `listenStream` in `common/stream.nim`).
+
+| Limit | Default, for each port | What happens past it |
+|---|---|---|
+| connections at once | 4096 | one more is closed as soon as it is accepted |
+| a connection with no call | closed after 15 minutes | the next request of the same channel dials again and succeeds (`tests/unit/tcorechannel.nim`, with 300 ms); a connection with a call open, as the push channel has, is not idle |
+| calls that wait for a worker | 1024 | refused: the shim sees "no answer" and repeats |
+| bytes of the calls that wait | 256 MiB | the same |
+
+Not measured: a shard near any of these limits. The 256 MiB are for each of the ports, so together they are more than the 512 MiB the chart gives the core.
+
+Build: nimgrpc is a nimble package (`requires "nimgrpc >= 0.9.0"` in `cinim.nimble`; the repository is `zystem/nimgrpc`, the modules are `nimgrpc`: `import nimgrpc`; version 0.9.0 was used). It needs a
 static nghttp2 1.61 or later, which it looks for in `/opt/nghttp2` (`include/` and `lib/libnghttp2.a`; `-d:nghttp2Prefix=<dir>`, or `NGHTTP2_PREFIX` for `config.nims`, names another place), zlib, and the Nim
 package `bearssl` that nimble brings. `tools/image/Dockerfile.deps` (and `Dockerfile.test`, `tools/soak/Dockerfile`, `tools/shim/build_static.sh`) build nghttp2 1.71.0. The shim, the conductor and the controller no longer need libzmq, libsodium or a C++ toolchain;
 libsodium stays in the core and the storage module (the sealing of the secrets), at `/opt/sodium`.

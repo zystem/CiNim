@@ -8,7 +8,7 @@
       "downloadMethod": "git",
       "dependencies": [],
       "checksums": {
-        "sha1": ""
+        "sha1": "e4e638a20c4650cc6b463f8b19f5009db3a916b5"
       }
     },
     "unittest2": {
@@ -36,18 +36,6 @@
         "sha1": "31bd715d055f89d42e59911a8c2fb815e5d49d32"
       }
     },
-    "checksums": {
-      "version": "0.2.2",
-      "vcsRevision": "0845c735a9746188b2257ee2cff672eb6ec26e8a",
-      "url": "https://github.com/nim-lang/checksums",
-      "downloadMethod": "git",
-      "dependencies": [
-        "nim"
-      ],
-      "checksums": {
-        "sha1": "6357ab195ec23e0e0a54d4d8b5e0212456bf899e"
-      }
-    },
     "db_connector": {
       "version": "0.1.0",
       "vcsRevision": "29450a2063970712422e1ab857695c12d80112a6",
@@ -58,6 +46,18 @@
       ],
       "checksums": {
         "sha1": "4f2e67d0e4b61af9ac5575509305660b473f01a4"
+      }
+    },
+    "checksums": {
+      "version": "0.2.2",
+      "vcsRevision": "0845c735a9746188b2257ee2cff672eb6ec26e8a",
+      "url": "https://github.com/nim-lang/checksums",
+      "downloadMethod": "git",
+      "dependencies": [
+        "nim"
+      ],
+      "checksums": {
+        "sha1": "6357ab195ec23e0e0a54d4d8b5e0212456bf899e"
       }
     },
     "npeg": {
@@ -143,8 +143,8 @@
       }
     },
     "nimgrpc": {
-      "version": "0.6.0",
-      "vcsRevision": "f163995b18cb26b35841d22048c26d928e3b846c",
+      "version": "0.9.0",
+      "vcsRevision": "a147b7f40bb427bbf468845cd9468aab8041b0a8",
       "url": "https://github.com/zystem/nimgrpc",
       "downloadMethod": "git",
       "dependencies": [
@@ -153,7 +153,7 @@
         "chronos"
       ],
       "checksums": {
-        "sha1": "087b8385baf469652d12bf2f9ca86550c5b54996"
+        "sha1": "6361a422abdc2fc5ea331536d19d995d6e0f1eb6"
       }
     },
     "faststreams": {

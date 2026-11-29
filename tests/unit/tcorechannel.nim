@@ -101,6 +101,26 @@ suite "RUN-007 the shim's gRPC channel":
         break
     check answered
 
+  test "D-29 a connection that the core closed for being idle is made again by the next request, which succeeds":
+    # nimgrpc 0.9.0 closes a connection with no call after `maxConnectionIdleMs` (15 minutes by default, 300 ms here): a step that is silent for that long must not lose its next report
+    let srv = newGrpcServer(port = 0, address = "127.0.0.1", maxWorkers = 2, tls = serverTls(keys), limits = Limits(maxConnectionIdleMs: 300))
+    srv.addUnary(stepReportMethod, echo)
+    srv.start()
+    defer: srv.stop()
+    let c = dialCore("127.0.0.1:" & $srv.port, keys)
+    defer: c.close()
+    proc established(port: int): int =
+      ## the ends of TCP connections of this machine that are established with `port` as one side (state 01 of /proc/net/tcp)
+      let suffix = ":" & toHex(port, 4)
+      for line in readFile("/proc/net/tcp").splitLines:
+        let f = line.splitWhitespace
+        if f.len > 3 and f[3] == "01" and (f[1].endsWith(suffix) or f[2].endsWith(suffix)): inc result
+    check c.exchange(stepReportMethod, "one", 5000) == (true, "one")
+    check established(srv.port) == 2
+    sleep 1500
+    check established(srv.port) == 0                 # the core did close it: without that the test says nothing
+    check c.exchange(stepReportMethod, "two", 5000) == (true, "two")
+
   test "RUN-007 a method the core does not serve is an error, not silence":
     let srv = startShimServer(0, keys, logIngestMethod, echo)
     defer: srv.stop()
