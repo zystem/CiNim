@@ -79,10 +79,10 @@ storage:
     name: ""
     key: token
 
-# false turns /metrics of the core off (CINIM_METRICS). monitor.enabled creates the scrape objects of the monitoring operator: for the core
-# (ServiceMonitor or VMServiceScrape, it has a Service) and for rqlite (PodMonitor or VMPodScrape, its chart has no monitor). operator is
-# `prometheus` (the Prometheus operator CRDs) or `victoriametrics` (the VictoriaMetrics operator's own objects); the CRDs must exist, so
-# it is off by default. The log circuit has its own switches below.
+# false turns /metrics of the core off (CINIM_METRICS). monitor.enabled creates the scrape object of the monitoring operator for the core
+# (ServiceMonitor or VMServiceScrape, it has a Service). operator is `prometheus` (the Prometheus operator CRDs) or `victoriametrics`
+# (the VictoriaMetrics operator's own objects); the CRDs must exist, so it is off by default. rqlite has no Prometheus endpoint (9.1.3:
+# only /status and the expvar of /debug/vars), so nothing is made for it. The log circuit has its own switches below.
 metrics:
   enabled: true
   monitor:

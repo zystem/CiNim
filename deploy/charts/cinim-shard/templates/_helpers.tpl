@@ -67,15 +67,12 @@ app.kubernetes.io/part-of: cinim
 cinim.io/shard: {{ .Values.shard | quote }}
 {{- end -}}
 
-{{/* the objects of the monitoring operator in use: Prometheus (ServiceMonitor, PodMonitor) or VictoriaMetrics (VMServiceScrape, VMPodScrape) */}}
+{{/* the objects of the monitoring operator in use: Prometheus (ServiceMonitor) or VictoriaMetrics (VMServiceScrape) */}}
 {{- define "cinim-shard.monitorApi" -}}
 {{- if eq .Values.metrics.monitor.operator "victoriametrics" -}}operator.victoriametrics.com/v1beta1{{- else -}}monitoring.coreos.com/v1{{- end -}}
 {{- end -}}
 {{- define "cinim-shard.serviceMonitorKind" -}}
 {{- if eq .Values.metrics.monitor.operator "victoriametrics" -}}VMServiceScrape{{- else -}}ServiceMonitor{{- end -}}
-{{- end -}}
-{{- define "cinim-shard.podMonitorKind" -}}
-{{- if eq .Values.metrics.monitor.operator "victoriametrics" -}}VMPodScrape{{- else -}}PodMonitor{{- end -}}
 {{- end -}}
 
 {{/* the key service the core speaks to, as a JSON object {url, keyName, mount, proxy, tlsSecret}: the hsmgate of this release, or the one in secrets.keyService (a card behind a service, a Vault, an OpenBao). Empty url: none (a key file, or nothing) */}}

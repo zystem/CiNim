@@ -113,10 +113,66 @@ remoteWrite list) and `logs.vlagentUrl` then point at what you run. Production r
 
 `metrics.enabled=false` turns `/metrics` of the core off (and `metrics.enabled` of the router chart that of the router). With
 `metrics.monitor.enabled=true` the charts create the scrape objects of a monitoring operator whose CRDs must be installed:
-`metrics.monitor.operator` is `prometheus` (a ServiceMonitor, and a PodMonitor for rqlite) or `victoriametrics` (a VMServiceScrape and a
-VMPodScrape). A ServiceMonitor is used wherever there is a Service with the port (the core, the router), because a Service lists only ready
-Pods; rqlite's chart has two Services over the same Pods, so its Pods are scraped directly. The VictoriaLogs and vlagent subcharts have their
-own switches (`victorialogs-0.server.serviceMonitor.enabled`, `vlagent.serviceMonitor.enabled`, ...), which create Prometheus ServiceMonitors only.
+`metrics.monitor.operator` is `prometheus` (a ServiceMonitor) or `victoriametrics` (a VMServiceScrape). They are made for the core and the
+router, which have a Service with the port, and a Service lists only ready Pods. rqlite gets none: 9.1.3 has no Prometheus endpoint
+(`/metrics` and `/debug/prometheus` answer 404; it has `/status` and the expvar of `/debug/vars`); what the core sees of it is
+`cinim_component_up{kind="rqlite"}`. The VictoriaLogs and vlagent subcharts have their own switches
+(`victorialogs-0.server.serviceMonitor.enabled`, `vlagent.serviceMonitor.enabled`, ...), which create Prometheus ServiceMonitors only.
+
+The objects do nothing by themselves: an operator reads them. What was run on the TESTING cluster on 2026-11-28 (VictoriaMetrics 1.157.0;
+the output is not shown): the chart `vm/victoria-metrics-single` 0.52.0 (a 4Gi volume, `server.retentionPeriod: "1"`; it has no limit of
+the disk used, `retention.maxDiskSpaceUsageBytes` is a flag of VictoriaLogs only), the chart `vm/victoria-metrics-operator` 0.69.0, and a
+`VMAgent` with `selectAllByDefault: true` that writes to the former:
+
+```yaml
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAgent
+metadata: {name: vmagent, namespace: victoriametrics}
+spec:
+  selectAllByDefault: true
+  scrapeInterval: 10s
+  remoteWrite:
+    - url: http://victoriametrics.victoriametrics.svc:8428/api/v1/write
+```
+
+The shard was set to the same interval with `metrics.monitor.interval=10s` (the default of the chart is 30s).
+
+The memory, CPU, descriptors, sockets, network and disk of every container come from the cadvisor that is inside the kubelet, read by the
+same `VMAgent` (nothing else to install). Only the names below are kept: all of them were 38 594 series on 6 nodes (2026-11-28), these
+about 9 440. `insecureSkipVerify` is there because the kubelet of that cluster signs its own certificate: the token of vmagent goes to a
+server it did not check, so leave it out where the certificates are signed by the cluster. `container_memory_kernel_usage` was always 0
+there and is not kept; working set less RSS is what shows the memory of the kernel (sockets among it) and the active page cache.
+
+Of the machine as a whole (`id="/"`, `machine_*`) the same scrape keeps: CPU, memory and network (they are in the names above), the size
+and the use of the filesystems of block devices (on Talos one, `/dev/sda6`; the tmpfs and overlay mounts are left out), the
+pressure stall times of CPU, IO and memory, and the number of cores and the memory of the node. The IO time of a disk is not kept:
+`container_fs_io_time_seconds_total` was wrong there (3 million writes in 0.0035 s of IO time, 2026-11-29). No node_exporter or other agent runs
+(the owner, 2026-11-29): there is no load average, no `MemAvailable`, no CPU time by mode, and nothing of the volumes of DirectPV.
+
+```yaml
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMNodeScrape
+metadata:
+  name: cadvisor
+  namespace: victoriametrics
+spec:
+  scheme: https
+  path: /metrics/cadvisor
+  interval: 10s
+  bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+  tlsConfig:
+    insecureSkipVerify: true      # the kubelet of Talos signs its own certificate
+  honorTimestamps: false
+  relabelConfigs:
+    - sourceLabels: [__meta_kubernetes_node_name]
+      targetLabel: node
+  metricRelabelConfigs:
+    # one rule over "name;id;device": the containers, then what is wanted of the whole machine only (id="/")
+    - action: keep
+      sourceLabels: [__name__, id, device]
+      regex: >-
+        (container_(memory_(working_set_bytes|rss|usage_bytes|cache)|spec_memory_limit_bytes|cpu_usage_seconds_total|cpu_cfs_throttled_periods_total|cpu_cfs_periods_total|oom_events_total|file_descriptors|sockets|threads|network_(receive|transmit)_bytes_total|fs_(reads|writes)_bytes_total|start_time_seconds);.*;.*)|(container_fs_(usage_bytes|limit_bytes);/;/dev/(sd|vd|xvd|nvme).*)|(container_pressure_.*;/;.*)|(machine_(cpu_cores|memory_bytes);;.*)
+```
 
 ## A second test cluster, in place of the main one
 

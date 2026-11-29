@@ -22,27 +22,3 @@ spec:
       interval: {{ .Values.metrics.monitor.interval }}
   targetLabels: [cinim.io/shard]
 {{- end }}
-{{- if and .Values.rqlite.enabled .Values.metrics.monitor.enabled }}
----
-# rqlite's own chart has no monitor and two Services over the same Pods (a Service scrape would read every Pod twice), so its Pods are
-# scraped directly (PodMonitor, VMPodScrape): /debug/prometheus on the HTTP port.
-apiVersion: {{ include "cinim-shard.monitorApi" . }}
-kind: {{ include "cinim-shard.podMonitorKind" . }}
-metadata:
-  name: cinim-rqlite
-  namespace: {{ include "cinim-shard.ns" . }}
-  labels:
-    {{- include "cinim-shard.labels" . | nindent 4 }}
-    {{- with .Values.metrics.monitor.labels }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
-spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: voter
-  podMetricsEndpoints:
-    - port: http
-      path: /debug/prometheus
-      interval: {{ .Values.metrics.monitor.interval }}
-{{- end }}
