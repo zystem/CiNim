@@ -6,10 +6,23 @@ import httpguard
 
 type
   RqClient* = object
+    ## It owns one connection, closed when the client goes out of scope (NFR-013). std/httpclient closes nothing by itself: a client that was only dropped left its socket open, and the
+    ## core, which makes a client for a request, held 30 000 of them after 14 hours; its last restart was a kill at the memory limit (found 2026-11-28). Not copied: two copies
+    ## would share the connection, and the end of one would close it under the other.
     http: HttpClient
     base: string
 
   RqError* = object of CatchableError
+
+proc `=destroy`*(c: RqClient) =
+  if c.http != nil:
+    try: c.http.close()
+    except Exception: discard      # the connection is given up: there is nothing left to do with a socket that fails to close
+  `=destroy`(c.http)
+  `=destroy`(c.base)
+
+proc `=copy`*(dest: var RqClient; src: RqClient) {.error.}
+proc `=dup`*(src: RqClient): RqClient {.error.}
 
 proc newRq*(base: string; timeoutMs = 15000): RqClient =
   RqClient(http: newHttpClient(timeout = timeoutMs), base: base.strip(chars = {'/'}))

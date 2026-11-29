@@ -34,3 +34,22 @@ suite "rqlite client: a 200 with an error in the body is an error":
       check c.query(%*[["SELECT 1"]])["results"][0]["values"][0][0].getInt == 1
       let none = c.query(%*[["SELECT id FROM bench_err WHERE id = 99"]])["results"][0]{"values"}
       check none == nil or none.len == 0
+
+proc openDescriptors(): int =
+  for _ in walkDir("/proc/self/fd"): inc result
+
+proc askOnce() =
+  ## a client made for one question and dropped, as a request of the core's API makes one
+  var one = newRq(url)
+  discard one.query(%*[["SELECT 1"]], level = "weak")
+
+suite "NFR-013 rqlite client: a client that is dropped leaves no connection open":
+  if url.len == 0:
+    echo "  skipped: CINIM_RQLITE_URL is not set"
+  else:
+    test "NFR-013 two hundred clients made and dropped open no descriptor that stays":
+      askOnce()                      # what the first request of a process opens for itself
+      let before = openDescriptors()
+      for _ in 0 ..< 200: askOnce()
+      check openDescriptors() <= before
+
