@@ -1,7 +1,7 @@
 ## RUN-007, D-29, DAT-003: the shim's channels to the core over gRPC with mutual TLS (src/common/corechannel.nim, src/core/grpcserve.nim): an answer comes back byte for byte, a core that does not
 ## answer in time or is not there is "no answer" (as it was with ZeroMQ), the keys decide who may talk, and the address forms are the ones the controller gives.
 import std/[os, osproc, strutils, atomics]
-import unittest2
+import std/unittest
 import ../../src/core/grpcserve
 
 proc echo(ctx: var ServerContext; req: seq[byte]): seq[byte] {.nimcall, gcsafe, raises: [CatchableError].} =

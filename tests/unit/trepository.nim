@@ -2,6 +2,7 @@
 ##   * every HTTP server is made with `newService` of src/common/httpsrv.nim, not with `newHttpServer` (GuildenStern 9.0.1 closed connections; "Things that cost time");
 ##   * `pkill -f` is never written (it kills what its pattern happens to match: the hook refuses it in a session, and a script would not be stopped by the hook);
 ##   * no proc, func, const, template, iterator or macro is named `declared` (a magic of Nim);
+##   * every test uses std/unittest: tools/test/run.sh reads the results of a file as XML from the formatter of that framework (tests/support/xmlresults.nim), and a file of another gives none;
 ##   * the repository holds no tokens: the shapes of the common ones (GitHub, GitLab, Slack, AWS) and private keys are looked for (a test vector is listed below with the reason);
 ##   * the repository holds no private addresses, host names or cluster names: those are the owner's, so they are not in this file either. A list of regular words, one per line, is read from
 ##     `$CINIM_PRIVATE_WORDS_FILE` or `~/.config/cinim/private-words` and the test fails when a tracked file holds one; without the file this part is skipped (it says so).
@@ -164,7 +165,20 @@ proc missingDocPaths*(path, text: string; exists: proc (p: string): bool): seq[F
       if ext.len < 2 or ext.len > 6: continue
       if not exists(p): result.add (path, n + 1, "names a file that is not in the repository: " & p)
 
+proc otherTestFramework*(path, text: string): seq[Finding] =
+  ## an import of unittest2 in a test
+  if not (path.startsWith("tests/") and path.endsWith(".nim")): return
+  for n, raw in toSeq(text.splitLines):
+    let line = raw.code.strip
+    if (line.startsWith("import ") or line.startsWith("from ")) and line.hasWord("unittest2"):
+      result.add (path, n + 1, "unittest2: a test uses std/unittest, whose results tools/test/run.sh reads as XML")
+
 suite "CLAUDE.md rules: each rule sees a violation":
+  test "a test that imports unittest2 is seen, std/unittest and the word elsewhere are not":
+    check otherTestFramework("tests/unit/tx.nim", "import unittest2\n").len == 1
+    check otherTestFramework("tests/unit/tx.nim", "import std/os, unittest2\n").len == 1
+    check otherTestFramework("tests/unit/tx.nim", "import std/unittest\n# unittest2 was here\n").len == 0
+    check otherTestFramework("src/x.nim", "import unittest2\n").len == 0
   test "a test that starts a server on a port of its own and does not ask whether it is free is seen":
     check unguardedPorts("tests/unit/tx.nim", "const port = 18941\nlet s = newService(h)\ndiscard s.start(port, 2)\n").len == 1
     check unguardedPorts("tests/unit/tx.nim", "const port = 18941\nrequireFreePort(port, \"tx\")\ndiscard s.start(port, 2)\n").len == 0
@@ -265,6 +279,8 @@ suite "CLAUDE.md rules: the repository keeps them":
     check scan(pkillF, files.filterIt(it != "CLAUDE.md")) == newSeq[string]()
   test "nothing is called declared":
     check scan(declaredName, files) == newSeq[string]()
+  test "no test uses another framework than std/unittest":
+    check scan(otherTestFramework, files) == newSeq[string]()
   test "no file holds the shape of a token or a private key outside the places for test keys":
     check scan(tokenShapes, files) == newSeq[string]()
   test "every test that starts something on a port of its own asks whether the port is free (tests/support/freeport.nim)":

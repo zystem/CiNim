@@ -1,4 +1,6 @@
-## What the ThreadSanitizer reports of a test log are about (tools/test/run.sh, CINIM_TEST_TSAN=1). Usage: tsanreport LOG...
+## What the ThreadSanitizer reports of a test log are about (tools/test/run.sh, CINIM_TEST_TSAN=1). Usage: tsanreport [--xml=FILE] LOG...
+## With --xml the result is also written as XML in the JUnit format (tools/test/testresults.nim reads it): a suite for each log, the counts by class as its properties, and a failed test case for
+## every report that fails the run, with the whole report as its text. A program or a test reads that file; what is printed is for a person.
 ##
 ## A report of a data race is two accesses, each with a stack of frames. The origin of an access is the first frame that is not the runtime of Nim, of the C library or of the sanitizer; the report
 ## is of the class of the more interesting of its two origins:
@@ -11,7 +13,7 @@
 ## A report that is not a race (`thread leak`, `signal-unsafe call inside of a signal`) is counted under its own name and is never a failure.
 ## The exit code is 1 when any log has a report of the class ours, nimgrpc or test, 0 otherwise (the others are told and not failed on: the libraries' own races are not ours to fix here, and
 ## their count is what tells that they are still there). It is Nim and not a script of another language because the image of the tests has Nim and nothing else to run it with.
-import std/[strutils, tables, algorithm, os, sequtils]
+import std/[strutils, tables, algorithm, os, sequtils, xmltree]
 
 type
   Class* = enum
@@ -98,7 +100,8 @@ proc rawReports(text: string): seq[string] =
   for chunk in text.split("WARNING: ThreadSanitizer: ")[1 .. ^1]:
     result.add "WARNING: ThreadSanitizer: " & chunk.split("SUMMARY:")[0].strip(leading = false)
 
-proc summarize*(text: string): tuple[counts: Table[string, int], failing: int, lines, full: seq[string]] =
+proc summarize*(text: string): tuple[counts: Table[string, int], failing: int, lines, full, titles: seq[string]] =
+  ## `titles` names the reports of `full`, in the same order
   var seen = initCountTable[string]()
   let raw = rawReports(text)
   for i, r in parseReports(text):
@@ -112,15 +115,44 @@ proc summarize*(text: string): tuple[counts: Table[string, int], failing: int, l
       result.full.add raw[i]
     let pair = $c & ": " & r.accesses.mapIt((let o = origin(it); it.thread & " " & o.fn.split("::")[^1].split('(')[0] & "@" & o.path.extractFilename & ":" & $o.line)).join(" || ")
     seen.inc pair
+    if c in failing: result.titles.add pair
   for pair, n in seen.pairs: result.lines.add align($n, 3) & " " & pair
   result.lines.sort(proc (a, b: string): int = cmp(b, a))
+
+proc junit*(logs: openArray[tuple[name: string, counts: Table[string, int], titles, full: seq[string]]]): string =
+  var root = newElement("testsuites")
+  for log in logs:
+    var suite = newElement("testsuite")
+    suite.attrs = {"name": log.name, "tests": $log.full.len, "failures": $log.full.len}.toXmlAttributes
+    var props = newElement("properties")
+    for class in toSeq(log.counts.keys).sorted:
+      var prop = newElement("property")
+      prop.attrs = {"name": class, "value": $log.counts[class]}.toXmlAttributes
+      props.add prop
+    if props.len > 0: suite.add props
+    for i, report in log.full:
+      var failure = newElement("failure")
+      failure.attrs = {"message": log.titles[i]}.toXmlAttributes
+      failure.add newText(report)
+      var testcase = newElement("testcase")
+      testcase.attrs = {"name": log.titles[i]}.toXmlAttributes
+      testcase.add failure
+      suite.add testcase
+    root.add suite
+  xmlHeader & $root & "\n"
 
 when isMainModule:
   var bad = false
   var total = initTable[string, int]()
   var lines, full: seq[string]
+  var xml = ""
+  var logs: seq[tuple[name: string, counts: Table[string, int], titles, full: seq[string]]]
   for log in commandLineParams():
+    if log.startsWith("--xml="):
+      xml = log["--xml=".len .. ^1]
+      continue
     let s = summarize(readFile(log))
+    logs.add (log.extractFilename, s.counts, s.titles, s.full)
     if s.counts.len > 0:
       var cs: seq[string]
       for k, v in s.counts.pairs:
@@ -141,4 +173,5 @@ when isMainModule:
     if i >= 2: break
     for k, l in r.splitLines.toSeq:
       if k < 80: echo l
+  if xml.len > 0: writeFile(xml, junit(logs))
   quit(if bad: 1 else: 0)

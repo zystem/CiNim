@@ -1,7 +1,7 @@
 ## E-004: the classifier of ThreadSanitizer reports (tools/test/tsanreport.nim, used by tools/test/run.sh with CINIM_TEST_TSAN=1): a race of the HTTP library is told and does not fail a run, a race with
 ## a frame of src/ (or of a test, or of nimgrpc) does. The reports are as GCC 13's libtsan prints them for a Nim program (2026-11-16); the paths are those of a workstation and of the test image.
 import std/[unittest, strutils, tables, os, osproc]
-import ../../tools/test/tsanreport
+import ../../tools/test/[tsanreport, testresults]
 
 const guildenstern = """
 ==================
@@ -112,7 +112,7 @@ suite "E-004 the classifier of ThreadSanitizer reports":
     for p in parseReports(ours)[0].accesses:
       for f in p.frames: check f.fn.split('(')[0] in s.full[0]
 
-  test "E-004 the program that run.sh builds compiles, fails on a report of ours and prints it whole":
+  test "E-004 the program that run.sh builds compiles, fails on a report of ours and writes it whole into the XML of the results":
     # run.sh stops with "does not compile" otherwise, and so did the nightly run: the tests above import the module and never build its main part
     let dir = getTempDir() / ("ttsanreport-" & $getCurrentProcessId())
     createDir dir
@@ -122,14 +122,21 @@ suite "E-004 the classifier of ThreadSanitizer reports":
     checkpoint built
     check rc == 0
     if rc == 0:
-      writeFile(dir / "unit-x.log", guildenstern & ours)
-      let (out1, rc1) = execCmdEx(quoteShell(dir / "tsanreport") & " " & quoteShell(dir / "unit-x.log"))
-      check rc1 == 1
-      check "TOTAL guildenstern=1  ours=1" in out1
-      check "heap block of size 48" notin out1       # the library's report is not printed whole
-      check "WARNING: ThreadSanitizer: data race (pid=1299876)" in out1 and "streamhub::housekeeping" in out1
-      writeFile(dir / "unit-y.log", guildenstern)
-      check execCmdEx(quoteShell(dir / "tsanreport") & " " & quoteShell(dir / "unit-y.log"))[1] == 0
+      let xml = dir / "x.xml"
+      proc run(text: string): int =
+        writeFile(dir / "unit-x.log", text)
+        execCmdEx(quoteShell(dir / "tsanreport") & " --xml=" & quoteShell(xml) & " " & quoteShell(dir / "unit-x.log"))[1]
+      check run(guildenstern & ours) == 1
+      let r = readResults(xml)
+      check r.complete
+      check r.failed == 1 and r.failures.len == 1                    # the library's race is counted and is no failure
+      check r.failures[0].suite == "unit-x.log"
+      check r.failures[0].test.startsWith("ours: ")
+      check r.failures[0].text == summarize(guildenstern & ours).full[0]
+      check r.properties == @[(name: "guildenstern", value: "1"), (name: "ours", value: "1")]
+      check run(guildenstern) == 0
+      check readResults(xml).complete and readResults(xml).failed == 0
+      check readResults(xml).properties == @[(name: "guildenstern", value: "1")]
 
   test "a log with no report is nothing":
     check summarize("[OK] a test\n[Summary] 3 tests run: 3 OK\n").counts.len == 0

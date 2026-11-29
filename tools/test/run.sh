@@ -19,7 +19,10 @@
 # CINIM_TEST_TSAN=1 does the same with ThreadSanitizer (build/nimcache-tsan, build/tests-tsan): a data race with a frame of ours (src/, a test, nimgrpc) is a FAIL with the report in the log; the races
 # of the HTTP library (GuildenStern, a known error, CLAUDE.md) and of the runtime are counted on the line of the file and do not fail it (tools/test/tsanreport.nim, tested by tests/unit/ttsanreport.nim).
 # With ORC a `ref` that two threads copy shows as a race in nimIncRef/nimDecRef (the count is not atomic), which is the error it is for.
-# The log of a file that failed is build/test-logs/<name>.log. Exit code: the number of failed files (capped at 100).
+# The results of every file are XML in the JUnit format, build/test-results/<kind>-<name>.xml (and <...>.tsan.xml, the reports of ThreadSanitizer): the module tests/support/xmlresults.nim is put into
+# every test with `--import`, and tools/test/testresults.nim reads the files; nothing is decided by a search of the console text, except the two lines of AddressSanitizer, which writes no other form.
+# A file fails on its exit code, on a failed test in its XML, and when the XML is not complete (a test that left the process early ends with 0).
+# The log of a file that failed is build/test-logs/<name>.log (build/test-logs/failed.txt lists them). Exit code: the number of failed files (capped at 100).
 cd "$(dirname "$0")/../.." || exit 2
 jobs=8; unit=1; integ=1; files=()
 while [ $# -gt 0 ]; do
@@ -40,7 +43,10 @@ if [ ${#files[@]} -eq 0 ]; then
     files+=("$f")
   done
 fi
-mkdir -p build/tests build/test-logs
+mkdir -p build/tests build/test-logs build/test-results
+rm -f build/test-results/*.xml
+: > build/test-logs/passed.txt; : > build/test-logs/failed.txt
+nim c --hints:off --warnings:off -d:release --nimcache:build/nimcache-testresults -o:build/testresults tools/test/testresults.nim >/dev/null 2>&1 || { echo "run.sh: tools/test/testresults.nim does not compile" >&2; exit 2; }
 asan=${CINIM_TEST_ASAN:-0}
 san=address; sandir=asan
 if [ "${CINIM_TEST_TSAN:-0}" = 1 ]; then asan=1; san=thread; sandir=tsan; fi      # the same way of building and running, with the other sanitizer
@@ -120,6 +126,9 @@ one() {   # file slot
   mkdir -p build/tests/$kind     # unit and integration files may share a name (tstream): their binaries, their logs and their caches of the compiler must not meet (two compiles into one cache failed at the link, now and then)
   case $f in tests/integration/*) export CINIM_RQLITE_URL=http://127.0.0.1:$((24600 + slot));; *) unset CINIM_RQLITE_URL;; esac
   start=$(date +%s); tsan_note=""
+  res=build/test-results/$kind-$name.xml
+  export CINIM_TEST_XML="$PWD/$res"
+  inject=--import:$PWD/tests/support/xmlresults.nim
   # ThreadSanitizer of gcc 13 dies now and then with SIGSEGV, in the middle of a test, when the kernel randomizes the addresses with many bits (vm.mmap_rnd_bits 32 here): 6 runs of 24 with the
   # randomization and none of 24 without it (2026-11-17, tests/unit/tjournal). `setarch -R` switches it off for the test when the machine lets it (a container's seccomp profile may not).
   noaslr=""; [ "$san" = thread ] && setarch -R true 2>/dev/null && noaslr="setarch -R"
@@ -128,7 +137,7 @@ one() {   # file slot
     mkdir -p build/tests-$sandir/$kind
     bin=build/tests-$sandir/$kind/$name
     attempt=0
-    timeout -k 10 "$limit" ${CINIM_TEST_NICE:+nice -n $CINIM_TEST_NICE} nim c --hints:off --warnings:off -p:src -d:useMalloc -d:cinimSanitized --debugger:native --passC:-fsanitize=$san \
+    timeout -k 10 "$limit" ${CINIM_TEST_NICE:+nice -n $CINIM_TEST_NICE} nim c --hints:off --warnings:off -p:src "$inject" -d:useMalloc -d:cinimSanitized --debugger:native --passC:-fsanitize=$san \
       --passC:-fno-omit-frame-pointer --passL:-fsanitize=$san --nimcache:build/nimcache-$sandir/$kind-$name --outdir:build/tests-$sandir/$kind "$f" >"$log" 2>&1
     rc=$?
     while [ $rc -eq 0 ]; do
@@ -139,21 +148,23 @@ one() {   # file slot
     done
     # ThreadSanitizer ends a file with exitcode 66 when it reported anything: the file fails only when a report is of ours, of nimgrpc or of a test (tsanreport exits 1); the rest is said on the line
     if [ "$san" = thread ] && [ $rc -eq 66 ]; then
-      if build/tsanreport "$log" >"$log.reports" 2>&1; then rc=0; tsan_note=$(sed -n 's/^TOTAL //p' "$log.reports"); else cat "$log.reports" >>"$log"; fi
+      if build/tsanreport --xml="build/test-results/$kind-$name.tsan.xml" "$log" >"$log.reports" 2>&1; then rc=0; tsan_note=$(build/testresults note "build/test-results/$kind-$name.tsan.xml"); else cat "$log.reports" >>"$log"; fi
       rm -f "$log.reports"
     fi
   else
-    timeout -k 10 "$limit" ${CINIM_TEST_NICE:+nice -n $CINIM_TEST_NICE} nim c -r --hints:off --warnings:off -p:src --nimcache:"${XDG_CACHE_HOME:-$HOME/.cache}/nim/${kind}_${name}_d" --outdir:build/tests/$kind "$f" >"$log" 2>&1
+    timeout -k 10 "$limit" ${CINIM_TEST_NICE:+nice -n $CINIM_TEST_NICE} nim c -r --hints:off --warnings:off -p:src "$inject" --nimcache:"${XDG_CACHE_HOME:-$HOME/.cache}/nim/${kind}_${name}_d" --outdir:build/tests/$kind "$f" >"$log" 2>&1
     rc=$?
   fi
   grep -q "ERROR: AddressSanitizer" "$log" && [ $rc -eq 0 ] && rc=1
-  ok=$(grep -c '\[OK\]' "$log"); bad=$(grep -c '\[FAILED\]' "$log")
-  # a file that reports with the summary line of another framework (`[Summary] 4 tests run`) has no [OK] lines: its count is that of the summary, so that "0 tests" means a file that skipped itself
-  if [ "$ok" = 0 ]; then n=$(sed -n 's/.*\[Summary\] \([0-9]*\) tests run.*/\1/p' "$log" | tail -1); [ -z "$n" ] || ok=$n; fi
-  if [ $rc -eq 0 ] && [ "$bad" = 0 ]; then printf 'ok    %-34s %3d tests %4ds%s\n' "$kind/$name" "$ok" $(( $(date +%s) - start )) "${tsan_note:+  (reports, none of ours: $tsan_note)}"; rm -f "$log"
+  read -r ok bad _ complete < <(build/testresults count "$res")
+  if [ $rc -eq 0 ] && [ "$bad" = 0 ] && [ "$complete" = 1 ]; then
+    printf 'ok    %-34s %3d tests %4ds%s\n' "$kind/$name" "$ok" $(( $(date +%s) - start )) "${tsan_note:+  (reports, none of ours: $tsan_note)}"; rm -f "$log"; echo "$log" >>build/test-logs/passed.txt
   else
-    [ $rc -ne 124 ] || { echo "TIMED OUT: no answer within ${limit} s, killed" >>"$log"; echo "$name: TIMED OUT after ${limit} s" >&2; }
-    printf 'FAIL  %-34s %3d ok, %d failed, exit %d%s [%s-%s]  (%s)\n' "$kind/$name" "$ok" "$bad" $rc "$([ $rc -ne 124 ] || echo ' TIMED OUT')" "$(date -d "@$start" +%T 2>/dev/null)" "$(date +%T)" "$log"
+    why=""
+    [ $rc -ne 0 ] || [ "$complete" = 1 ] || why=" RESULTS NOT COMPLETE"
+    [ $rc -ne 124 ] || { why=" TIMED OUT"; echo "TIMED OUT: no answer within ${limit} s, killed" >>"$log"; echo "$name: TIMED OUT after ${limit} s" >&2; }
+    printf 'FAIL  %-34s %3d ok, %d failed, exit %d%s [%s-%s]  (%s)\n' "$kind/$name" "$ok" "$bad" $rc "$why" "$(date -d "@$start" +%T 2>/dev/null)" "$(date +%T)" "$log"
+    echo "$log" >>build/test-logs/failed.txt
   fi
 }
 export -f one
@@ -176,6 +187,10 @@ if [ -n "$probe_pid" ]; then
   done
   LC_ALL=C awk '$3 > 1 || $4 > 1 {print "dbprobe slow: " $0 "  (time worker query write load)"}' build/test-logs/dbprobe.txt | head -30
 fi
-fails=$(grep -c '^FAIL' build/test-logs/summary.txt)
-echo "$(grep -c '^ok' build/test-logs/summary.txt) files ok, $fails failed"
+fails=$(wc -l <build/test-logs/failed.txt)
+if [ "$fails" -gt 0 ]; then
+  echo "== what failed, from the XML of the results (a file that did not compile has none: see its log)"
+  ( shopt -s nullglob; xml=(build/test-results/*.xml); [ ${#xml[@]} -eq 0 ] || build/testresults failures "${xml[@]}" )
+fi
+echo "$(( $(wc -l <build/test-logs/passed.txt) )) files ok, $fails failed"
 exit $(( fails > 100 ? 100 : fails ))

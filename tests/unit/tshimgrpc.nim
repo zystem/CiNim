@@ -1,7 +1,7 @@
 ## RUN-007, D-29, D-75: the shim's log pipeline, its state and its report reach the core's real servers over gRPC with mutual TLS and are answered by the real handlers. The database is a port that
 ## nothing listens on and vlagent is a stand-in (as in tlogcollector): the log is acknowledged by vlagent alone, the state and the report are answered "later", which is an answer.
 import std/[os, osproc, atomics, strutils]
-import unittest2
+import std/unittest
 import ../../src/core/[logcollector, scheduler]
 import ../../src/shim/logclient
 import ../support/fakevlagent
