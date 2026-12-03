@@ -109,10 +109,10 @@ proc handleCache*(c: var RqClient; req: ArtifactRequest; tenant, scope: string; 
     result = ack()
     if found.found:
       let need = directRefusal(req)
-      if not need.accepted: return need
+      if not need.accepted: reset(result); return need
       var f = ArtifactFile(path: found.key, size: uint64(found.size), sha256: found.sha256)
       f.offerRead(found.store, found.s3Key)
-      if f.grant.len == 0: return refuse("direct_required", "no grant can be made to read " & key & " (the store of the entry has no name)")
+      if f.grant.len == 0: reset(result); return refuse("direct_required", "no grant can be made to read " & key & " (the store of the entry has no name)")
       result.files.add f
       result.direct_url = directUrl()
   of "put_begin", "put_end", "put_abort":
@@ -196,16 +196,16 @@ proc handleArtifact*(c: var RqClient; req: ArtifactRequest; master: string; ss: 
     if decl.download.len == 0: return refuse("not_declared", "the step declared no artifacts to download")
     result = ack()
     for name in req.names:
-      if name notin decl.download: return refuse("not_declared", name & " is not in the step's download list")
+      if name notin decl.download: reset(result); return refuse("not_declared", name & " is not in the step's download list")
       let found = c.storedUnder(runId, name)
-      if found.len == 0: return refuse("artifact_missing", "this run has no artifact " & name)
+      if found.len == 0: reset(result); return refuse("artifact_missing", "this run has no artifact " & name)
       for f in found:
         var af = ArtifactFile(path: f.path, size: uint64(f.size), sha256: f.sha256)
         if f.size > 0:               # a file of no bytes is nowhere in the store and needs no grant
           let need = directRefusal(req)
-          if not need.accepted: return need
+          if not need.accepted: reset(result); return need
           af.offerRead(f.store, f.key)
-          if af.grant.len == 0: return refuse("direct_required", "no grant can be made to read " & f.path & " (the store of the artifact has no name)")
+          if af.grant.len == 0: reset(result); return refuse("direct_required", "no grant can be made to read " & f.path & " (the store of the artifact has no name)")
           result.direct_url = directUrl()
         result.files.add af
   of "put_object", "put_begin", "put_end", "put_abort":
@@ -302,6 +302,7 @@ proc artifactHandler(ctx: var ServerContext; req: seq[byte]): seq[byte] {.nimcal
       withLock artifactLock: result = toBytes(answerArtifact(artifactC, artifactMaster, toStr(req)))
 
 proc serveArtifactIngest*(rqliteUrl, certs: string; port: int) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     artifactC = newRq(rqliteUrl)
     artifactMaster = coreSecretKey(certs)

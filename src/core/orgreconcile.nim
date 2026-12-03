@@ -341,6 +341,7 @@ proc runSupervision*(e: PassEnv; kube: KubeApi): seq[OrgReport] =
 
 proc runReconciler*(args: tuple[env: PassEnv, stop: ptr Atomic[bool]]) {.thread.} =
   ## SHD-008: a pass at start and then every `interval` seconds, or when asked (`requestPass`); the thread has a client of its own
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     let kube = inCluster()
     var waited = args.env.interval * 10        # the first pass at once

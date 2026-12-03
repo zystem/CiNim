@@ -74,7 +74,7 @@ proc git(dir: string; args: seq[string]; transports: string; timeoutMs: int): tu
     return (127, e.msg, false)
   defer: p.close()
   result.timedOut = p.timedOut(timeoutMs)
-  if result.timedOut: return (-1, "", true)          # the helper that git started (git-remote-https) may hold the pipe for a while: the output is not waited for
+  if result.timedOut: reset(result); return (-1, "", true)          # the helper that git started (git-remote-https) may hold the pipe for a while: the output is not waited for
   # the output of a fetch with `-q` is a few lines and fits the pipe, so reading after the wait cannot block the process; a `git cat-file` is bounded by the size asked first
   result.output = p.outputStream.readAll()
   result.code = p.peekExitCode

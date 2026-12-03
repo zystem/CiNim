@@ -69,7 +69,7 @@ func base32Decode*(s: string): string =
   for ch in s.toUpperAscii:
     if ch in {' ', '-', '='}: continue
     let v = b32.find(ch)
-    if v < 0: return ""
+    if v < 0: reset(result); return ""
     buffer = (buffer shl 5) or uint32(v)
     bits += 5
     if bits >= 8:

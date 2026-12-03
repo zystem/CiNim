@@ -62,6 +62,7 @@ proc currentStatus(): ShimStatus =
   for (name, value) in currentMetrics(): result.metrics.add ShimMetric(name: name, value: value)
 
 proc sendLoop(a: SenderArgs) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     var conn: CoreChannel
     var connected = false
@@ -130,6 +131,7 @@ proc sendLoop(a: SenderArgs) {.thread.} =
 proc statusLoop(a: StatusArgs) {.thread.} =
   ## D-75: the shim's state, heartbeat and metrics, to the core's status port, from a thread of their own: a core that is slow to record them delays these and never the log. Sent when the state
   ## changed and at least every few seconds; a failure is said once in half a minute and tried again, the step never waits for it.
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     var conn: CoreChannel
     var connected = false
@@ -267,10 +269,12 @@ proc finish*(lp: var LogPipeline; limitSeconds = 0): bool =
   if ok: finished.store(true) else: stopSender.store(true)
   lp.refreshCounters()
   joinThread(lp.sender[])
+  reset(lp.sender[])                    # the thread object holds copies of the arguments: `freeShared` destroys nothing (NFR-013)
   freeShared(lp.sender)
   if lp.statusStarted:
     stopStatus.store(true)
     joinThread(lp.statusSender[])
+    reset(lp.statusSender[])
     freeShared(lp.statusSender)
   ok
 

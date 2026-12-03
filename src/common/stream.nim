@@ -292,6 +292,7 @@ proc cstr(a: openArray[char]): string =
     result.add c
 
 proc readLoop(a: ReaderArgs) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     try:
       var msg: seq[byte]
@@ -301,6 +302,7 @@ proc readLoop(a: ReaderArgs) {.thread.} =
     a.broken[].store(true)
 
 proc clientMain(st: ptr ClientState) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     let host = cstr(st.host)
     let certs = cstr(st.certs)

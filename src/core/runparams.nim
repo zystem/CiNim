@@ -29,16 +29,16 @@ func checkParams*(j: JsonNode): tuple[error: string, pairs: seq[(string, string)
   if j.len > maxParams: return ("at most " & $maxParams & " parameters", @[])
   var total = 0
   for k, v in j:
-    if not validEnvName(k, 64): return ("the parameter name '" & k & "' is not a name of an environment variable (capital letters, digits and _, not starting with a digit, at most 64 characters)", @[])
-    if deniedEnvName(k): return ("the parameter name " & k & " cannot be set in a step's environment (STO-004)", @[])
+    if not validEnvName(k, 64): reset(result); return ("the parameter name '" & k & "' is not a name of an environment variable (capital letters, digits and _, not starting with a digit, at most 64 characters)", @[])
+    if deniedEnvName(k): reset(result); return ("the parameter name " & k & " cannot be set in a step's environment (STO-004)", @[])
     let t = asText(v)
-    if not t.ok: return ("the parameter " & k & " must be a string, a number or a boolean", @[])
-    if t.text.len > maxValueLen: return ("the parameter " & k & " is longer than " & $maxValueLen & " bytes", @[])
+    if not t.ok: reset(result); return ("the parameter " & k & " must be a string, a number or a boolean", @[])
+    if t.text.len > maxValueLen: reset(result); return ("the parameter " & k & " is longer than " & $maxValueLen & " bytes", @[])
     for ch in t.text:
-      if ch < ' ' or ch == '\x7f': return ("the parameter " & k & " has a control character", @[])
+      if ch < ' ' or ch == '\x7f': reset(result); return ("the parameter " & k & " has a control character", @[])
     total += k.len + t.text.len
     result.pairs.add (k, t.text)
-  if total > maxTotal: return ("the parameters are longer than " & $maxTotal & " bytes in all", @[])
+  if total > maxTotal: reset(result); return ("the parameters are longer than " & $maxTotal & " bytes in all", @[])
   result.pairs.sort(proc (a, b: (string, string)): int = cmp(a[0], b[0]))
 
 func toJson*(pairs: seq[(string, string)]): string =

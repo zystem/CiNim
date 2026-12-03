@@ -76,50 +76,50 @@ func validSecretName(n: string): bool =
 proc checkEvents(j: JsonNode): tuple[error: string, events: seq[string]] =
   if j.kind != JArray or j.len == 0: return ("events is a list of at least one of " & @allEvents.join(", "), @[])
   for e in j:
-    if e.kind != JString or e.getStr notin allEvents: return ("events has only " & @allEvents.join(", "), @[])
+    if e.kind != JString or e.getStr notin allEvents: reset(result); return ("events has only " & @allEvents.join(", "), @[])
     if e.getStr notin result.events: result.events.add e.getStr
 
 proc parseWebhookSpec*(j: JsonNode; allowed: openArray[string]; checkUrl = true): tuple[error: string, spec: WebhookSpec] =
   ## the body of the creation call: {"name", "url", "project"?, "secret"?, "events"?, "enabled"?}; "" if it describes a webhook
-  if j == nil or j.kind != JObject: return ("the body is a JSON object", result.spec)
+  if j == nil or j.kind != JObject: result.error = "the body is a JSON object"; return
   for k, _ in j.pairs:
-    if k notin ["name", "url", "project", "secret", "events", "enabled"]: return ("unknown field " & k & " (name, url, project, secret, events, enabled)", result.spec)
+    if k notin ["name", "url", "project", "secret", "events", "enabled"]: result.error = "unknown field " & k & " (name, url, project, secret, events, enabled)"; return
   for k in ["name", "url"]:
-    if not j.hasKey(k) or j[k].kind != JString: return (k & " is required, a text", result.spec)
+    if not j.hasKey(k) or j[k].kind != JString: result.error = k & " is required, a text"; return
   result.spec.name = j["name"].getStr
   result.spec.url = j["url"].getStr
-  if not validName(result.spec.name): return ("name is 1..64 characters: lowercase letters, digits, - _ .", result.spec)
+  if not validName(result.spec.name): result.error = "name is 1..64 characters: lowercase letters, digits, - _ ."; return
   if j.hasKey("project"):
-    if j["project"].kind != JString: return ("project is a text, the path of a project", result.spec)
+    if j["project"].kind != JString: result.error = "project is a text, the path of a project"; return
     result.spec.groupPath = normalPath(j["project"].getStr)
-    if result.spec.groupPath.len > 400: return ("project is too long", result.spec)
+    if result.spec.groupPath.len > 400: result.error = "project is too long"; return
     for part in pathParts(result.spec.groupPath):
-      if not validGroupSlug(part): return ("project is a path of names of groups (lowercase letters, digits and '-'): " & part, result.spec)
+      if not validGroupSlug(part): result.error = "project is a path of names of groups (lowercase letters, digits and '-'): " & part; return
   if j.hasKey("secret"):
-    if j["secret"].kind != JString or not validSecretName(j["secret"].getStr): return ("secret is the name of a secret of the organisation (no spaces)", result.spec)
+    if j["secret"].kind != JString or not validSecretName(j["secret"].getStr): result.error = "secret is the name of a secret of the organisation (no spaces)"; return
     result.spec.secret = j["secret"].getStr
   result.spec.events = @allEvents
   if j.hasKey("events"):
     let e = checkEvents(j["events"])
-    if e.error.len > 0: return (e.error, result.spec)
+    if e.error.len > 0: result.error = e.error; return
     result.spec.events = e.events
   result.spec.enabled = true
   if j.hasKey("enabled"):
-    if j["enabled"].kind != JBool: return ("enabled must be a boolean", result.spec)
+    if j["enabled"].kind != JBool: result.error = "enabled must be a boolean"; return
     result.spec.enabled = j["enabled"].getBool
   if checkUrl:
     let why = urlAllowed(result.spec.url, allowed)
-    if why.len > 0: return (why, result.spec)
+    if why.len > 0: result.error = why; return
 
 proc parseWebhookUpdate*(j: JsonNode; cur: WebhookRow; allowed: openArray[string]): tuple[error: string, spec: WebhookSpec] =
   ## The body of a change (`PATCH .../webhooks/{id}`): `url`, `secret` (the name; "" takes the signature off), `events`, `enabled`; the fields named replace the webhook's own and the result is checked as a
   ## webhook that is made. The name and the project are not changed (the deliveries written for a webhook belong to them). The address is looked at only when it is changed: a webhook whose address the
   ## shard has stopped allowing can still be switched off.
-  if j == nil or j.kind != JObject: return ("the body is a JSON object", result.spec)
+  if j == nil or j.kind != JObject: result.error = "the body is a JSON object"; return
   for k, _ in j.pairs:
-    if k in ["name", "project"]: return (k & " cannot be changed: make a new webhook (its deliveries belong to this one)", result.spec)
-    if k notin ["url", "secret", "events", "enabled"]: return ("unknown field " & k & " (url, secret, events, enabled can be changed)", result.spec)
-  if j.len == 0: return ("nothing to change: give url, secret, events or enabled", result.spec)
+    if k in ["name", "project"]: result.error = k & " cannot be changed: make a new webhook (its deliveries belong to this one)"; return
+    if k notin ["url", "secret", "events", "enabled"]: result.error = "unknown field " & k & " (url, secret, events, enabled can be changed)"; return
+  if j.len == 0: result.error = "nothing to change: give url, secret, events or enabled"; return
   var merged = %*{"name": cur.name, "url": cur.url, "events": cur.events, "enabled": cur.enabled}
   if cur.groupPath.len > 0: merged["project"] = %cur.groupPath
   if cur.secret.len > 0: merged["secret"] = %cur.secret

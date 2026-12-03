@@ -80,7 +80,9 @@ suite "RUN-007 the shim's gRPC channel":
       served = ch.unaryCall(artifactMethod, toBytes("x"), timeoutMs = 2000).message.len > 0
     except CatchableError: discard
     check not served
-    check dialCore("127.0.0.1:" & $srv.port, keys).exchange(artifactMethod, "x", 2000) == (true, "x")      # the right client is served by the same server
+    let right = dialCore("127.0.0.1:" & $srv.port, keys)
+    defer: right.close()                                                    # a channel that is only dropped keeps its connection (NFR-013)
+    check right.exchange(artifactMethod, "x", 2000) == (true, "x")          # the right client is served by the same server
 
   test "DAT-003 keys that cannot be read are an error that the caller sees":
     let c = dialCore("127.0.0.1:1", getTempDir() / "no-such-keys")

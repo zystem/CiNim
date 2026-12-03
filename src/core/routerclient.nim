@@ -126,6 +126,7 @@ proc recordView*(v: RouterView) =
     withLock lock: shared = v
 
 proc serveRouterClient*(readOrgs: proc (): seq[OwnOrg] {.gcsafe.}; stop: ptr Atomic[bool]) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     let cfg = currentConfig()
     var waited = cfg.intervalSec * 10          # the first round at once

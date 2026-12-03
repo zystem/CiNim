@@ -767,6 +767,12 @@ proc wantedConductors*(c: var RqClient; profileId: string; s: ProfileSettings): 
 var planCacheSeconds* = 3.0       ## how long the plan of an organisation's conductors is kept: it counts runs, and the number changes slowly
 var planCache {.threadvar.}: Table[string, tuple[at: float, plan: ConductorPlan]]
 
+proc forgetThreadState*() =
+  ## what this module keeps for a thread: a thread that ends gives it back, or it stays for the life of the process (the compiler frees no thread variable; NFR-013)
+  reset(releaseAskedAt)
+  reset(refusedLoggedAt)
+  reset(planCache)
+
 proc conductorPlanOf*(c: var RqClient; profileId, master, namespace: string; s: ProfileSettings): ConductorPlan =
   ## what the controller of the organisation is to keep (docs/conductors.md section 5); nothing without an image, or for the shard's default profile
   if conductorImage.len == 0 or namespace.len == 0: return

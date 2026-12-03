@@ -45,6 +45,7 @@ proc onRequest() {.raises: [], gcsafe.} =
 
 proc sampler() {.thread.} =
   ## one availability cell per core every minute
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     var slept = 0
     while not stop.load:

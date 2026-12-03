@@ -219,10 +219,10 @@ proc ownMaxStepTimeout*(c: var RqClient; groupId: string): int =
 proc maxStepTimeout*(c: var RqClient; groupId: string; shardDefault: int): int =
   ## the longest `timeout` a step of a run of this project may ask for: the nearest group that sets one (a value, the nearest wins: docs/inheritance.md; who may set it is the permission
   ## `limits.configure`), else the shard's default
-  result = shardDefault
   for v in reversed(c.chainValues(groupId, "max_step_timeout")):
     let n = try: parseInt(v) except ValueError: 0
     if n > 0: return n
+  shardDefault
 
 proc setMaxStepTimeout*(c: var RqClient; groupId: string; seconds: int) =
   discard c.execute(%*[["UPDATE groups SET max_step_timeout = ? WHERE id = ?", seconds, groupId]])

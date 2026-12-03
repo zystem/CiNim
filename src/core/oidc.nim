@@ -154,7 +154,7 @@ proc discover(issuer: string): tuple[ok: bool, authz, token, userinfo, error: st
     let j = parseJson(r.body)
     if j{"issuer"}.getStr.strip(leading = false, chars = {'/'}) != issuer: return (false, "", "", "", "the issuer in the discovery is not " & issuer)
     result = (true, j{"authorization_endpoint"}.getStr, j{"token_endpoint"}.getStr, j{"userinfo_endpoint"}.getStr, "")
-    if result.authz.len == 0 or result.token.len == 0: return (false, "", "", "", "the discovery names no authorization or token endpoint")
+    if result.authz.len == 0 or result.token.len == 0: reset(result); return (false, "", "", "", "the discovery names no authorization or token endpoint")
   except CatchableError as e:
     result = (false, "", "", "", "the provider could not be asked: " & e.msg)
 

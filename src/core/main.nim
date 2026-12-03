@@ -94,17 +94,28 @@ type
   Args = tuple[co: Core, port: int]
   StepReportArgs = tuple[rqliteUrl, certs: string, port: int, profileId: string]
 
-proc runStream(a: Args) {.thread.} = serveStream(a.co, a.port)
+proc runStream(a: Args) {.thread.} =
+  defer: GC_fullCollect()
+  serveStream(a.co, a.port)
 proc runLogIngest(a: tuple[co: Collector, certs: string, port: int]) {.thread.} =
+  defer: GC_fullCollect()
   serveLogIngest(a.co, a.certs, a.port)
-proc runStepReport(a: StepReportArgs) {.thread.} = serveStepReport(a.rqliteUrl, a.certs, a.port, a.profileId)
-proc runStatus(a: tuple[rqliteUrl, certs: string, port: int]) {.thread.} = serveStatus(a.rqliteUrl, a.certs, a.port)
-proc runLogBookkeeping(rqliteUrl: string) {.thread.} = serveBookkeeping(rqliteUrl)
+proc runStepReport(a: StepReportArgs) {.thread.} =
+  defer: GC_fullCollect()
+  serveStepReport(a.rqliteUrl, a.certs, a.port, a.profileId)
+proc runStatus(a: tuple[rqliteUrl, certs: string, port: int]) {.thread.} =
+  defer: GC_fullCollect()
+  serveStatus(a.rqliteUrl, a.certs, a.port)
+proc runLogBookkeeping(rqliteUrl: string) {.thread.} =
+  defer: GC_fullCollect()
+  serveBookkeeping(rqliteUrl)
+
 const
   artifactSweepSeconds = 600.0       ## how often the artifacts are looked at (DAT-006)
 
 proc runWatchdog(a: tuple[rqliteUrl, profileId, certs: string, startedAt: int64]) {.thread.} =
   ## every few seconds: steps whose Pod never came up or whose shim went quiet (liveness_timeout, D-29)
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     var c = newRq(a.rqliteUrl)
     var lastSweep = 0.0
@@ -131,10 +142,15 @@ proc runWatchdog(a: tuple[rqliteUrl, profileId, certs: string, startedAt: int64]
       for _ in 0 ..< 50:
         if stopServers.load: break
         sleep 100
-proc runArtifactIngest(a: tuple[rqliteUrl, certs: string, port: int]) {.thread.} = serveArtifactIngest(a.rqliteUrl, a.certs, a.port)
-proc runLogGate(a: tuple[w: Watch, stop: ptr Atomic[bool]]) {.thread.} = serveLogGate(a.w, a.stop)
+proc runArtifactIngest(a: tuple[rqliteUrl, certs: string, port: int]) {.thread.} =
+  defer: GC_fullCollect()
+  serveArtifactIngest(a.rqliteUrl, a.certs, a.port)
+proc runLogGate(a: tuple[w: Watch, stop: ptr Atomic[bool]]) {.thread.} =
+  defer: GC_fullCollect()
+  serveLogGate(a.w, a.stop)
 
 proc runRouterClient(a: tuple[rqliteUrl: string]) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     let url = a.rqliteUrl
     proc readOrgs(): seq[OwnOrg] {.gcsafe.} =

@@ -100,7 +100,9 @@ proc clientTls*(certs: string): TlsConfig =
     withLock configLock:
       let stamp = clientKeysStamp(certs)
       if certs notin configs or configs[certs].stamp != stamp:
-        configs[certs] = (stamp, tlsClientConfig(readFile(certs / "tls" / "ca.pem"), readFile(certs / "tls" / "client.pem"), readFile(certs / "tls" / "client.key")))
+        # the files are read before the entry is built: when one cannot be read inside the building of it, what the compiler had made of the entry so far is lost (NFR-013)
+        let config = tlsClientConfig(readFile(certs / "tls" / "ca.pem"), readFile(certs / "tls" / "client.pem"), readFile(certs / "tls" / "client.key"))
+        configs[certs] = (stamp, config)
       result = configs[certs].tls.share
 
 proc serverTls*(certs: string): TlsConfig =

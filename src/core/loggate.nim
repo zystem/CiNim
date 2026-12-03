@@ -80,6 +80,7 @@ proc pollRound*(w: Watch; nodes: var seq[NodeStatus]; agent: var AgentStatus) =
     inc agent.failures
 
 proc serveLogGate*(w: Watch; stop: ptr Atomic[bool]) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     var nodes = newSeq[NodeStatus](w.nodes.len)
     for i in 0 ..< nodes.len:

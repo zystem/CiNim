@@ -134,6 +134,7 @@ suite "D-60 the storage module as a process":
         for j in 0 ..< blocks[i].len: blocks[i][j] = char((j * 31 + i * 7) mod 251)
       var threads = newSeq[Thread[(int, string)]](blocks.len)
       proc up(a: (int, string)) {.thread.} =
+        defer: GC_fullCollect()
         {.cast(gcsafe).}:
           let b = RemoteBackend(store: "caddy-main")
           discard b.putObject("acme/s1_run/stream-" & $a[0], a[1])

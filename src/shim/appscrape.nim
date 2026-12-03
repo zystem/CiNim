@@ -20,6 +20,7 @@ proc scrapeOnce(sc: Scrape): tuple[ok: bool, samples: seq[(string, float)]] =
     result.ok = false
 
 proc scrapeLoop*(a: ScrapeArgs) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     var nextRuntime = 0.0
     var next = newSeq[float](a.decl.scrapes.len)       # when each source is due (epoch seconds); 0 = now

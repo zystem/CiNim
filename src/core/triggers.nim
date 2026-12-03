@@ -53,12 +53,12 @@ func validTriggerName*(n: string): bool =
 
 proc parseTriggerSpec*(j: JsonNode): tuple[error: string, spec: TriggerSpec] =
   ## the body of the creation call; "" if it describes a trigger
-  if j == nil or j.kind != JObject: return ("the body is a JSON object", result.spec)
+  if j == nil or j.kind != JObject: result.error = "the body is a JSON object"; return
   template str(key: string; into: untyped; required = true) =
     if j.hasKey(key):
-      if j[key].kind != JString: return (key & " must be a string", result.spec)
+      if j[key].kind != JString: result.error = key & " must be a string"; return
       into = j[key].getStr
-    elif required: return (key & " is required", result.spec)
+    elif required: result.error = key & " is required"; return
   str("name", result.spec.name)
   str("kind", result.spec.kind)
   str("project", result.spec.groupPath, required = false)         # the missing one is told below, after the names that are refused
@@ -70,44 +70,47 @@ proc parseTriggerSpec*(j: JsonNode): tuple[error: string, spec: TriggerSpec] =
   str("concurrency", result.spec.concurrency, required = false)
   result.spec.enabled = true
   if j.hasKey("enabled"):
-    if j["enabled"].kind != JBool: return ("enabled must be a boolean", result.spec)
+    if j["enabled"].kind != JBool: result.error = "enabled must be a boolean"; return
     result.spec.enabled = j["enabled"].getBool
   if not validTriggerName(result.spec.name):
-    return ("name is 1..64 characters: lowercase letters, digits, - _ .", result.spec)
-  if result.spec.kind notin ["schedule", "webhook", "poll"]: return ("kind is schedule, webhook or poll (a manual start is the :fire call on any)", result.spec)
-  if result.spec.concurrency notin ["parallel", "abort_newest", "abort_previous"]: return ("concurrency is parallel, abort_newest or abort_previous", result.spec)
+    result.error = "name is 1..64 characters: lowercase letters, digits, - _ ."
+    return
+  if result.spec.kind notin ["schedule", "webhook", "poll"]: result.error = "kind is schedule, webhook or poll (a manual start is the :fire call on any)"; return
+  if result.spec.concurrency notin ["parallel", "abort_newest", "abort_previous"]: result.error = "concurrency is parallel, abort_newest or abort_previous"; return
   # D-68: a trigger belongs to a project, whose repository holds the pipelines; the repository and the old name of the project are not taken
-  if j.hasKey("repository"): return ("the repository is the project's (a group with a repository): give project, not repository", result.spec)
-  if j.hasKey("group"): return ("a trigger belongs to a project, the whole path of a group that has a repository: give project, not group", result.spec)
+  if j.hasKey("repository"): result.error = "the repository is the project's (a group with a repository): give project, not repository"; return
+  if j.hasKey("group"): result.error = "a trigger belongs to a project, the whole path of a group that has a repository: give project, not group"; return
   # D-63, D-73: the script is read from the project's repository at every firing, and from nowhere else: a script in the definition of a trigger is refused
-  if j.hasKey("script"): return ("a script is read from git: give project (and ref and path), a script in the trigger is not taken", result.spec)
+  if j.hasKey("script"): result.error = "a script is read from git: give project (and ref and path), a script in the trigger is not taken"; return
   result.spec.groupPath = normalPath(result.spec.groupPath)
-  if result.spec.groupPath.len == 0: return ("project is required: the path of the project, for example cinim or ci/cinim", result.spec)
-  if result.spec.groupPath.len > 400: return ("project is too long", result.spec)
+  if result.spec.groupPath.len == 0: result.error = "project is required: the path of the project, for example cinim or ci/cinim"; return
+  if result.spec.groupPath.len > 400: result.error = "project is too long"; return
   for part in pathParts(result.spec.groupPath):
-    if not validGroupSlug(part): return ("project is a path of names of groups (lowercase letters, digits and '-'): " & part, result.spec)
-  if result.spec.ref0.len > 0 and not validRef(result.spec.ref0): return ("ref is a branch or a tag name (or a SHA)", result.spec)
-  if result.spec.scriptPath.len > 0 and not validPath(result.spec.scriptPath): return ("path is a relative path inside the repository", result.spec)
+    if not validGroupSlug(part): result.error = "project is a path of names of groups (lowercase letters, digits and '-'): " & part; return
+  if result.spec.ref0.len > 0 and not validRef(result.spec.ref0): result.error = "ref is a branch or a tag name (or a SHA)"; return
+  if result.spec.scriptPath.len > 0 and not validPath(result.spec.scriptPath): result.error = "path is a relative path inside the repository"; return
   if result.spec.kind == "schedule":
     let c = parseCron(result.spec.schedule)
-    if not c.ok: return ("schedule: " & c.error, result.spec)
-  elif result.spec.schedule.len > 0: return ("only a schedule trigger has a schedule (a poll trigger looks at its ref once a minute)", result.spec)
+    if not c.ok: result.error = "schedule: " & c.error; return
+  elif result.spec.schedule.len > 0: result.error = "only a schedule trigger has a schedule (a poll trigger looks at its ref once a minute)"; return
   let p = checkParams(j{"params"})
-  if p.error.len > 0: return ("params: " & p.error, result.spec)
+  if p.error.len > 0: result.error = "params: " & p.error; return
   result.spec.params = p.pairs
 
 proc parseTriggerUpdate*(j: JsonNode; cur: TriggerRow): tuple[error: string, spec: TriggerSpec] =
   ## The body of a change (`PATCH .../triggers/{id}`, TRG-005): the fields named replace the trigger's own, the rest stay, and the result is checked as a trigger that is made. What may change:
   ## `params` (as a whole; `{}` clears them), `concurrency`, `ref`, `path`, and `schedule` of a schedule trigger. The name, the kind and the project make it another trigger (a webhook's secret,
   ## the runs it started), so they are not changed here; on and off are `:enable` and `:disable`.
-  if j == nil or j.kind != JObject: return ("the body is a JSON object", result.spec)
+  if j == nil or j.kind != JObject: result.error = "the body is a JSON object"; return
   for key, _ in j.pairs:
     if key in ["name", "kind", "project", "group", "repository", "script"]:
-      return (key & " cannot be changed: make a new trigger (its runs, and a webhook's secret, belong to this one)", result.spec)
-    if key == "enabled": return ("enabled cannot be changed here: POST :enable or :disable", result.spec)
+      result.error = key & " cannot be changed: make a new trigger (its runs, and a webhook's secret, belong to this one)"
+      return
+    if key == "enabled": result.error = "enabled cannot be changed here: POST :enable or :disable"; return
     if key notin ["params", "concurrency", "ref", "path", "schedule"]:
-      return ("unknown field " & key & " (params, concurrency, ref, path or schedule can be changed)", result.spec)
-  if j.len == 0: return ("nothing to change: give params, concurrency, ref, path or schedule", result.spec)
+      result.error = "unknown field " & key & " (params, concurrency, ref, path or schedule can be changed)"
+      return
+  if j.len == 0: result.error = "nothing to change: give params, concurrency, ref, path or schedule"; return
   var merged = %*{"name": cur.name, "kind": cur.kind, "project": cur.groupPath, "concurrency": cur.concurrency, "ref": cur.ref0, "path": cur.scriptPath,
                   "params": (if cur.params.len > 0: parseJson(toJson(cur.params)) else: newJObject())}
   if cur.kind == "schedule": merged["schedule"] = %cur.schedule
@@ -387,6 +390,7 @@ proc fillScripts*(co: Core; now: int64): int =
     inc result
 
 proc runTriggerLoop*(a: tuple[co: Core, stop: ptr Atomic[bool]]) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     while not a.stop[].load:
       beat(bTriggers)

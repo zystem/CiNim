@@ -35,7 +35,7 @@ proc readHead(fd: SocketHandle): string =
   var buf: array[4096, char]
   while result.len < 8192 and "\r\n\r\n" notin result:
     let n = posix.recv(fd, addr buf[0], buf.len, 0)
-    if n <= 0: return ""
+    if n <= 0: reset(result); return ""
     for i in 0 ..< n: result.add buf[i]
 
 proc sendAll(fd: SocketHandle; data: openArray[char]; n: int): bool =

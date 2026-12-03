@@ -37,8 +37,8 @@ proc sourceIn*(j: JsonNode; repository: string): tuple[ok: bool, source: Source,
   for k in ["commit", "path"]:
     if j.hasKey(k) and j[k].kind != JString: return (false, Source(), k & " must be text")
   result.source = Source(repository: repository, commit: j{"commit"}.getStr, path: j{"path"}.getStr)
-  if result.source.commit.len > 0 and not validRef(result.source.commit): return (false, Source(), "commit is a SHA, a branch or a tag name")
-  if result.source.path.len > 0 and not validPath(result.source.path): return (false, Source(), "path is a relative path inside the repository")
+  if result.source.commit.len > 0 and not validRef(result.source.commit): reset(result); return (false, Source(), "commit is a SHA, a branch or a tag name")
+  if result.source.path.len > 0 and not validPath(result.source.path): reset(result); return (false, Source(), "path is a relative path inside the repository")
   result.ok = true
 
 var fetchWaiting: Atomic[int]

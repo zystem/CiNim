@@ -4,13 +4,15 @@
 # comparison that a blind mutation does not pass.
 #   tools/test/fuzz.sh [SECONDS [TARGET...]]       SECONDS for each target (default 60); no target: all of them
 # needs clang (CLANG, default clang-18, with its libFuzzer runtime: the packages clang-18 and libclang-rt-18-dev of Ubuntu), nim, and vm.mmap_rnd_bits 28 or less (tools/test/check-mmap-rnd.sh).
-# A find (a crash, a sanitizer report, a timeout) is saved as build/fuzz/crash-<target>-<hash>: copy it to tests/fuzz/regressions/<target>/ so that tests/unit/tfuzz.nim keeps it. Exit 1 when there was one.
+# Leaks are looked for too (LeakSanitizer, NFR-013): it needs ptrace, and the script stops where it cannot run (tools/test/check-lsan.sh).
+# A find (a crash, a sanitizer report, a leak, a timeout) is saved as build/fuzz/crash-<target>-<hash>: copy it to tests/fuzz/regressions/<target>/ so that tests/unit/tfuzz.nim keeps it. Exit 1 when there was one.
 set -eu
 cd "$(dirname "$0")/../.."
 secs=${1:-60}; [ $# -gt 0 ] && shift
 clang=${CLANG:-clang-18}
 command -v "$clang" >/dev/null || { echo "fuzz: $clang is not installed (apt install clang-18 libclang-rt-18-dev)" >&2; exit 2; }
 sh tools/test/check-mmap-rnd.sh
+sh tools/test/check-lsan.sh
 [ -f build/nimproto/protos.nim ] || tools/proto/nim_flatten.sh build/nimproto >/dev/null
 out=build/fuzz
 mkdir -p "$out"
@@ -25,11 +27,12 @@ bad=0
 for t in $targets; do
   echo "== fuzz $t ($secs s)"
   mkdir -p "tests/fuzz/regressions/$t"
-  if FUZZ_TARGET=$t ASAN_OPTIONS=detect_leaks=0 "$out/harness" -max_total_time="$secs" -timeout=10 -rss_limit_mb=2048 -print_final_stats=1 \
-       -artifact_prefix="$out/crash-$t-" "$out/corpus/$t" "tests/fuzz/regressions/$t" 2>&1 | tail -n 12; then
-    :
-  fi
-  # `tail` hides the status of the harness: a find leaves its artifact
+  status=0
+  FUZZ_TARGET=$t ASAN_OPTIONS=detect_leaks=1 "$out/harness" -max_total_time="$secs" -timeout=10 -rss_limit_mb=2048 -print_final_stats=1 \
+    -artifact_prefix="$out/crash-$t-" "$out/corpus/$t" "tests/fuzz/regressions/$t" >"$out/$t.log" 2>&1 || status=$?
+  tail -n 12 "$out/$t.log"
+  # both are looked at: a find leaves its artifact, and what is only reported at the end (a leak) shows in the status
+  if [ "$status" -ne 0 ]; then echo "fuzz: $t ended with $status: $out/$t.log"; bad=1; fi
   if ls "$out"/crash-"$t"-* >/dev/null 2>&1; then echo "fuzz: FOUND something in $t: $(ls "$out"/crash-"$t"-*)"; bad=1; fi
 done
 [ "$bad" = 0 ] && echo "fuzz: no find in $secs s for each of the targets" || { echo "fuzz: finds are in $out/crash-*" >&2; exit 1; }

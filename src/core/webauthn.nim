@@ -128,6 +128,7 @@ func mapGet*(m: Cbor; key: Cbor): Cbor =
   if m.kind != ckMap: return
   for (k, v) in m.pairs:
     if k.kind == key.kind and ((k.kind == ckInt and k.num == key.num) or (k.kind == ckText and k.text == key.text)):
+      reset(result)
       return v
 
 func intKey(n: int64): Cbor = Cbor(kind: ckInt, num: n)

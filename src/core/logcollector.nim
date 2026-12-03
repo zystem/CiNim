@@ -213,9 +213,9 @@ proc handleSecretsRequest(c: var RqClient; req: StepReport; master: string): Ste
   if wantsRegistries:
     let allowedHere = c.effectiveRegistries(v[0][3].getStr)                  # the groups above may have narrowed the registries since the step was made
     for n in registryNamesOf(v[0][1].getStr):
-      if not allowedHere.available(n): return refuse("unknown_registry", registryRefused(n))
+      if not allowedHere.available(n): reset(result); return refuse("unknown_registry", registryRefused(n))
     let made = c.registriesConfig(vk.kek, vk.ready, v[0][2].getStr, registryNamesOf(v[0][1].getStr), trusted = v[0][4].getInt > 0)
-    if not made.ok: return refuse(if made.retry: "secrets_unavailable" else: "unknown_registry", made.error)
+    if not made.ok: reset(result); return refuse(if made.retry: "secrets_unavailable" else: "unknown_registry", made.error)
     result.secrets.add StepSecret(name: registryConfigName, value: made.config)
   if wantsToken:
     var perms: seq[string]
@@ -225,7 +225,7 @@ proc handleSecretsRequest(c: var RqClient; req: StepReport; master: string): Ste
         for x in oj["api"]: (if x.kind == JString: perms.add x.getStr)
     except JsonParsingError: discard
     let made = c.mintStepToken(req.step.run_id, int(req.step.seq), int(req.step.attempt), perms, getTime().toUnix())
-    if made.error.len > 0: return refuse("api_token_refused", made.error)
+    if made.error.len > 0: reset(result); return refuse("api_token_refused", made.error)
     result.secrets.add StepSecret(name: apiTokenName, value: made.token)
 
 proc handleStepReport(c: var RqClient; req: StepReport; profileId: string): StepReportAck =
@@ -348,6 +348,7 @@ proc reportHandler(ctx: var ServerContext; req: seq[byte]): seq[byte] {.nimcall,
 
 proc serveStatus*(rqliteUrl, certs: string; port: int) {.thread.} =
   ## D-75: the state, the heartbeat and the metrics of the shims, on a port and a thread of their own, so that a database that is slow delays these and not the log.
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     statusC = newRq(rqliteUrl)
     var srv = startReloading(port, certs, statusMethod, statusHandler)
@@ -360,6 +361,7 @@ proc serveStatus*(rqliteUrl, certs: string; port: int) {.thread.} =
 proc serveBookkeeping*(rqliteUrl: string) {.thread.} =
   ## D-75: writes the row of log_streams of each stream the log has opened (the first batch only notes it), apart from the log. A database that does not answer is tried again a second later;
   ## the final report of the step writes the row itself if this has not (`handleStepReport`).
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     var c = newRq(rqliteUrl)
     while not stopServers.load:
@@ -387,6 +389,7 @@ proc serveBookkeeping*(rqliteUrl: string) {.thread.} =
         sleep 1000
 
 proc serveLogIngest*(co: Collector; certs: string; port: int) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     ingestC = newRq(co.rqliteUrl)
     ingestCo = co
@@ -398,6 +401,7 @@ proc serveLogIngest*(co: Collector; certs: string; port: int) {.thread.} =
     srv.stop()
 
 proc serveStepReport*(rqliteUrl, certs: string; port: int; profileId: string) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     reportC = newRq(rqliteUrl)
     reportMaster = coreSecretKey(certs)

@@ -6,16 +6,24 @@ from std/openssl import DLLUtilName
 
 proc EC_KEY_new_by_curve_name(nid: cint): pointer {.cdecl, dynlib: DLLUtilName, importc.}
 proc EC_KEY_generate_key(k: pointer): cint {.cdecl, dynlib: DLLUtilName, importc.}
+proc EC_KEY_free(k: pointer) {.cdecl, dynlib: DLLUtilName, importc.}
 proc EC_KEY_get0_public_key(k: pointer): pointer {.cdecl, dynlib: DLLUtilName, importc.}
 proc EC_KEY_get0_group(k: pointer): pointer {.cdecl, dynlib: DLLUtilName, importc.}
 proc EC_POINT_point2oct(g, p: pointer; form: cint; buf: pointer; len: csize_t; ctx: pointer): csize_t {.cdecl, dynlib: DLLUtilName, importc.}
 proc ECDSA_sign(typ: cint; dgst: cstring; dlen: cint; sig: pointer; siglen: ptr cuint; key: pointer): cint {.cdecl, dynlib: DLLUtilName, importc.}
 
-type Authenticator* = object
-  key: pointer
-  credentialId*: string              ## raw bytes
-  x*, y*: string
-  counter*: uint32
+type
+  EcKey = object
+    p: pointer
+  Authenticator* = object
+    key: ref EcKey                     ## shared by the copies of an authenticator: a test copies one and gives it another public key
+    credentialId*: string              ## raw bytes
+    x*, y*: string
+    counter*: uint32
+
+proc `=destroy`(k: EcKey) =
+  ## the key of libcrypto is not memory of Nim: it is freed here, or LeakSanitizer tells (NFR-013)
+  if not k.p.isNil: EC_KEY_free(k.p)
 
 func cborHead(major: int; n: uint64): string =
   let m = char(major shl 5)
@@ -29,10 +37,10 @@ func cborInt*(n: int): string = (if n >= 0: cborHead(0, uint64(n)) else: cborHea
 func cborMap*(pairs: varargs[string]): string = cborHead(5, uint64(pairs.len div 2)) & pairs.join("")
 
 proc newAuthenticator*(idByte = 'k'): Authenticator =
-  result.key = EC_KEY_new_by_curve_name(415)
-  doAssert EC_KEY_generate_key(result.key) == 1
+  result.key = (ref EcKey)(p: EC_KEY_new_by_curve_name(415))
+  doAssert EC_KEY_generate_key(result.key.p) == 1
   var buf = newString(65)
-  doAssert EC_POINT_point2oct(EC_KEY_get0_group(result.key), EC_KEY_get0_public_key(result.key), 4, addr buf[0], 65, nil) == 65
+  doAssert EC_POINT_point2oct(EC_KEY_get0_group(result.key.p), EC_KEY_get0_public_key(result.key.p), 4, addr buf[0], 65, nil) == 65
   result.x = buf[1 ..< 33]
   result.y = buf[33 ..< 65]
   result.credentialId = repeat(idByte, 32)
@@ -59,6 +67,6 @@ proc get*(a: var Authenticator; rpId, origin, challenge: string; flags = flagUse
   let digest = sha256Raw(authData & sha256Raw(cd))
   var sig = newString(80)
   var n: cuint = 80
-  doAssert ECDSA_sign(0, digest.cstring, 32, addr sig[0], addr n, a.key) == 1
+  doAssert ECDSA_sign(0, digest.cstring, 32, addr sig[0], addr n, a.key.p) == 1
   sig.setLen(int(n))
   %*{"id": b64url(a.credentialId), "clientDataJSON": b64url(cd), "authenticatorData": b64url(authData), "signature": b64url(sig)}

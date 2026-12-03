@@ -541,6 +541,8 @@ func unpackTime(s: string): float =
   if s.len >= sizeof(float): copyMem(addr result, unsafeAddr s[0], sizeof(float))
 
 proc runWorker(a: WorkerArgs) {.thread.} =
+  defer: GC_fullCollect()
+  defer: forgetThreadState()            # runs before the collection above
   {.cast(gcsafe).}:
     var h = Hub(startedAt: epochTime(), co: a.co, c: newRq(a.co.rqliteUrl), defaultProfile: a.co.profileId, peers: initTable[string, Peer](), conds: initTable[string, Cond](),
                 checks: initTable[string, tuple[session: string, at: float]](), outq: a.outq, idx: a.idx)
@@ -579,6 +581,7 @@ proc runWorker(a: WorkerArgs) {.thread.} =
 
 proc serveStream*(co: Core; port: int; workers = 0) {.thread.} =
   ## the I/O thread of the push channel and its pool; `workers` 0: CINIM_STREAM_WORKERS, else the cores of the Pod
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     let n = if workers > 0: workers else: workerCount(getEnv("CINIM_STREAM_WORKERS"))
     var conn = listenStream(port, co.certs)

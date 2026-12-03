@@ -226,14 +226,14 @@ proc getSecrets*(c: var RqClient; kek: KekProvider; tenant: string; names: seq[s
   if not d.ok: return (false, d.retry, @[], d.error)
   let seen = c.visibleSecrets(tenant, groupId)
   for n in names:
-    if n notin seen: return (false, false, @[], "there is no secret " & n & " for this project")
-    if seen[n].protected and not trusted: return (false, false, @[], "the secret " & n & " is protected: it goes to runs on a protected ref of the project only")
+    if n notin seen: reset(result); return (false, false, @[], "there is no secret " & n & " for this project")
+    if seen[n].protected and not trusted: reset(result); return (false, false, @[], "the secret " & n & " is protected: it goes to runs on a protected ref of the project only")
     let holder = seen[n].groupId
     let r = c.query(%*[["SELECT version, value_enc FROM step_secrets WHERE tenant_id = ? AND group_id = ? AND name = ?", tenant, holder, n]])
     let v = r["results"][0]{"values"}
-    if v == nil or v.len == 0 or v[0][1].getStr.len == 0: return (false, false, @[], "the organisation has no secret " & n)
+    if v == nil or v.len == 0 or v[0][1].getStr.len == 0: reset(result); return (false, false, @[], "the organisation has no secret " & n)
     let u = unseal(d.dek, v[0][1].getStr, valueAad(tenant, n, v[0][0].getInt, holder))
-    if not u.ok: return (false, false, @[], "the secret " & n & " cannot be read")
+    if not u.ok: reset(result); return (false, false, @[], "the secret " & n & " cannot be read")
     result.values.add (n, u.plain)
   result.ok = true
 

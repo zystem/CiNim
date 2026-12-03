@@ -16,6 +16,7 @@ proc report(name: string; v: string) = echo "  METRIC ", name, " = ", v
 type ClaimArgs = tuple[url, ctrl: string; claimed: ptr seq[int]]
 
 proc claimer(a: ClaimArgs) {.thread.} =
+  defer: GC_fullCollect()               # NFR-013: a thread that ends gives back what ORC keeps for it
   var c = newRq(a.url)
   while true:
     let r = c.execute(%*[["UPDATE bench_steps SET state='dispatched', controller_id=?, pod_name='pod-'||id, version=version+1 " &
@@ -110,6 +111,7 @@ suite "7.2 rqlite as state store":
       var lat = newSeq[float]()
       var vac: Thread[string]
       proc vacuumer(u: string) {.thread.} =
+        defer: GC_fullCollect()
         var cc = newRq(u, 120000)
         discard cc.execute(%*["VACUUM"])
       createThread(vac, vacuumer, url)

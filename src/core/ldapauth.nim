@@ -544,6 +544,7 @@ var syncThread: Thread[tuple[url: string, interval: int, stop: ptr Atomic[bool]]
 var syncRunning = false
 
 proc runSync(arg: tuple[url: string, interval: int, stop: ptr Atomic[bool]]) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     var waited = 0
     while not arg.stop[].load:

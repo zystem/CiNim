@@ -13,7 +13,9 @@
 # (time, worker, query s, write s, load); at the end the percentiles are printed, and the samples above one second (a test waits 8 s for a frame of a hub that waits for a query: tconductorhub).
 # The write goes to the table zz_probe of the worker's database. The pipeline sets it.
 # CINIM_TEST_ASAN=1 builds every file with AddressSanitizer on the system allocator (-d:useMalloc, a nimcache of its own under build/nimcache-asan, the binary in build/tests-asan) and runs it:
-# a use after free or an overflow is a FAIL with the report in the log (the leaks are not looked for: ASAN_OPTIONS detect_leaks=0). It first runs tools/test/check-mmap-rnd.sh and stops with its error
+# a use after free or an overflow is a FAIL with the report in the log, and so is a leak (LeakSanitizer; NFR-013): tools/test/lsanreport.nim reads its report, and only two kinds of memory that a
+# library keeps for its threads do not fail a file, said with their bytes on its line (tests/unit/tlsanreport.nim). Where LeakSanitizer cannot run (tools/test/check-lsan.sh: no ptrace, as in the
+# Pods of the pipeline) the run says at its start and its end that the leaks were NOT LOOKED FOR. It first runs tools/test/check-mmap-rnd.sh and stops with its error
 # when an ASan binary would crash at start (vm.mmap_rnd_bits above 28); a start that crashed all the same (`DEADLYSIGNAL`, nothing else) is repeated, up to 3 times, and the output of a test is cut at
 # 20 MB (that crash prints for ever). Meant for the files that start threads: .ci/pipeline.lua passes those (parameter ASAN, a schedule trigger makes the nightly run).
 # CINIM_TEST_TSAN=1 does the same with ThreadSanitizer (build/nimcache-tsan, build/tests-tsan): a data race with a frame of ours (src/, a test, nimgrpc) is a FAIL with the report in the log; the races
@@ -52,12 +54,25 @@ san=address; sandir=asan
 if [ "${CINIM_TEST_TSAN:-0}" = 1 ]; then asan=1; san=thread; sandir=tsan; fi      # the same way of building and running, with the other sanitizer
 if [ "$asan" = 1 ]; then
   sh tools/test/check-mmap-rnd.sh || exit 2
-  export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=1}
+  leaks_unchecked=""
+  if [ "$san" = address ]; then
+    if why=$(sh tools/test/check-lsan.sh 2>&1); then
+      export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=1:halt_on_error=1:malloc_context_size=60}
+      # the exit code stays the program's own: with the sanitizer's, a test that failed and also leaked could not be told from one that only leaked. The reports are read from the log.
+      export LSAN_OPTIONS=${LSAN_OPTIONS:-exitcode=0}
+      nim c --hints:off --warnings:off -d:release --nimcache:build/nimcache-lsanreport -o:build/lsanreport tools/test/lsanreport.nim >/dev/null 2>&1 || { echo "run.sh: tools/test/lsanreport.nim does not compile" >&2; exit 2; }
+    else
+      leaks_unchecked="LEAKS NOT LOOKED FOR in this run: $why. Where they are: a machine where tools/test/check-lsan.sh says ok (a workstation; a Pod with CAP_SYS_PTRACE)"
+      echo "$leaks_unchecked"
+      export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=1}
+    fi
+  fi
   export TSAN_OPTIONS=${TSAN_OPTIONS:-halt_on_error=0:exitcode=66:history_size=7:second_deadlock_stack=1}
   mkdir -p build/tests-$sandir build/nimcache-$sandir
   # the classifier of the reports of ThreadSanitizer (tools/test/tsanreport.nim): a race of an HTTP library is told and does not fail a file, one with a frame of ours does
   [ "$san" = thread ] && { nim c --hints:off --warnings:off -d:release --nimcache:build/nimcache-tsanreport -o:build/tsanreport tools/test/tsanreport.nim >/dev/null 2>&1 || { echo "run.sh: tools/test/tsanreport.nim does not compile" >&2; exit 2; }; }
 fi
+export leaks_unchecked
 need_db=0; for f in "${files[@]}"; do case $f in tests/integration/*) need_db=1;; esac; done
 native=${CINIM_RQLITE_BIN:-}
 [ -z "$native" ] && ! command -v docker >/dev/null && native=$(command -v rqlited || true)
@@ -125,7 +140,7 @@ one() {   # file slot
   f=$1; slot=$2; kind=$(basename "$(dirname "$f")"); name=$(basename "$f" .nim); log=build/test-logs/$kind-$name.log
   mkdir -p build/tests/$kind     # unit and integration files may share a name (tstream): their binaries, their logs and their caches of the compiler must not meet (two compiles into one cache failed at the link, now and then)
   case $f in tests/integration/*) export CINIM_RQLITE_URL=http://127.0.0.1:$((24600 + slot));; *) unset CINIM_RQLITE_URL;; esac
-  start=$(date +%s); tsan_note=""
+  start=$(date +%s); san_note=""
   res=build/test-results/$kind-$name.xml
   export CINIM_TEST_XML="$PWD/$res"
   inject=--import:$PWD/tests/support/xmlresults.nim
@@ -148,7 +163,13 @@ one() {   # file slot
     done
     # ThreadSanitizer ends a file with exitcode 66 when it reported anything: the file fails only when a report is of ours, of nimgrpc or of a test (tsanreport exits 1); the rest is said on the line
     if [ "$san" = thread ] && [ $rc -eq 66 ]; then
-      if build/tsanreport --xml="build/test-results/$kind-$name.tsan.xml" "$log" >"$log.reports" 2>&1; then rc=0; tsan_note=$(build/testresults note "build/test-results/$kind-$name.tsan.xml"); else cat "$log.reports" >>"$log"; fi
+      if build/tsanreport --xml="build/test-results/$kind-$name.tsan.xml" "$log" >"$log.reports" 2>&1; then rc=0; san_note=$(build/testresults note "build/test-results/$kind-$name.tsan.xml"); else cat "$log.reports" >>"$log"; fi
+      rm -f "$log.reports"
+    fi
+    # LeakSanitizer writes its report into the log and leaves the exit code alone (exitcode=0 above): the classifier says whether anything there fails the file
+    if [ "$san" = address ] && grep -qE "ERROR: LeakSanitizer|LeakSanitizer has encountered a fatal error" "$log"; then
+      if build/lsanreport --xml="build/test-results/$kind-$name.lsan.xml" "$log" >"$log.reports" 2>&1; then san_note=$(build/testresults note "build/test-results/$kind-$name.lsan.xml")
+      else [ $rc -ne 0 ] || rc=1; cat "$log.reports" >>"$log"; fi
       rm -f "$log.reports"
     fi
   else
@@ -158,7 +179,7 @@ one() {   # file slot
   grep -q "ERROR: AddressSanitizer" "$log" && [ $rc -eq 0 ] && rc=1
   read -r ok bad _ complete < <(build/testresults count "$res")
   if [ $rc -eq 0 ] && [ "$bad" = 0 ] && [ "$complete" = 1 ]; then
-    printf 'ok    %-34s %3d tests %4ds%s\n' "$kind/$name" "$ok" $(( $(date +%s) - start )) "${tsan_note:+  (reports, none of ours: $tsan_note)}"; rm -f "$log"; echo "$log" >>build/test-logs/passed.txt
+    printf 'ok    %-34s %3d tests %4ds%s\n' "$kind/$name" "$ok" $(( $(date +%s) - start )) "${san_note:+  (reports, none of ours: $san_note)}"; rm -f "$log"; echo "$log" >>build/test-logs/passed.txt
   else
     why=""
     [ $rc -ne 0 ] || [ "$complete" = 1 ] || why=" RESULTS NOT COMPLETE"
@@ -194,3 +215,4 @@ if [ "$fails" -gt 0 ]; then
 fi
 echo "$(( $(wc -l <build/test-logs/passed.txt) )) files ok, $fails failed"
 exit $(( fails > 100 ? 100 : fails ))
+[ -z "${leaks_unchecked:-}" ] || echo "$leaks_unchecked"

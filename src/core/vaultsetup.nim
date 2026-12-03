@@ -71,6 +71,7 @@ proc setupAtStart*(attempt: proc (): SetupAttempt {.gcsafe.}; onReady: proc () {
   if r.ready: onReady() else: onFatal(r.error, r.retry)
 
 proc runVaultSetup*(args: tuple[rqliteUrl: string, stop: ptr Atomic[bool]]) {.thread.} =
+  defer: GC_fullCollect()
   {.cast(gcsafe).}:
     let remote = getEnv("CINIM_KEYSERVICE_URL").len > 0
     setDekCacheSeconds(try: parseFloat(getEnv("CINIM_SECRETS_DEK_CACHE", "600")) except ValueError: 600.0)
