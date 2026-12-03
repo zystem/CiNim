@@ -2,8 +2,8 @@
 # Runs the unit and integration test files in parallel: tools/test/run.sh [-j N] [-u|-i] [file.nim ...]
 #   -j N   workers (default 8); every worker has its own scratch rqlite in a Docker container (RAM-backed), so the suites do not meet in one database
 #   -u|-i  only the unit tests (and the protocol contract tests, tests/contract) / only the integration tests (default: both)
-# The integration tests need a scratch rqlite each. With Docker they are containers (cinim-rqlite-N, ports 24600+N), made new at every run and left running afterwards; remove them with
-#   docker rm -f $(docker ps -aq --filter name=cinim-rqlite-)
+# The integration tests need a scratch rqlite each. With Docker they are containers (cinim-rqlite-N, ports 24600+N), made new at every run and removed when it ends (an interrupted run too; a test that was running then goes on until it ends by itself: `timeout` gives it a process
+# group of its own). They are LEFT RUNNING when an integration test failed, for a look into the database, or with CINIM_TEST_KEEP_DB=1; the run then says the command that removes them (tests/unit/trunsh.nim).
 # CINIM_TEST_NICE=<n> runs the compilers and the tests at that nice value, so that the databases (not niced) answer first on a busy machine.
 # CINIM_TEST_FILE_TIMEOUT=<seconds> (default 900) is what a file may take, compiling it included: a file that hangs is killed and reported as failed ("TIMED OUT"), and the run goes on, instead of one
 # file holding the pool until the whole run is killed by its own limit (a run of the pipeline once lost two hours to one file, with no word of which).
@@ -77,13 +77,27 @@ need_db=0; for f in "${files[@]}"; do case $f in tests/integration/*) need_db=1;
 native=${CINIM_RQLITE_BIN:-}
 [ -z "$native" ] && ! command -v docker >/dev/null && native=$(command -v rqlited || true)
 rqpids=()
+containers=()          # what this run started in Docker
+keepdb=${CINIM_TEST_KEEP_DB:-0}
+probe_pid=""
+rqdir=""
+slotdir=""
+cleanup() {
+  local p
+  [ -z "$probe_pid" ] || kill "$probe_pid" 2>/dev/null
+  for p in "${rqpids[@]}"; do kill "$p" 2>/dev/null; done
+  wait
+  if [ ${#containers[@]} -gt 0 ]; then
+    if [ "$keepdb" = 1 ]; then echo "the databases are left running; remove them with: docker rm -f ${containers[*]}"
+    else docker rm -f "${containers[@]}" >/dev/null 2>&1; fi
+  fi
+  rm -rf "$slotdir" "$rqdir"
+}
+trap cleanup EXIT
 if [ $need_db = 1 ] && [ -n "$native" ]; then
   # RAM (faster, and no fsync to wait for) when /dev/shm has 150 MB for every worker (a container has 64 MiB of it by default; a job of the pipeline asks for more with `shm`), else the temporary directory
   shm=""; [ -d /dev/shm ] && [ "$(df -Pk /dev/shm | awk 'NR==2 {print $4}')" -gt $((jobs * 150000)) ] && shm=/dev/shm
   rqdir=$(mktemp -d "${shm:-${TMPDIR:-/tmp}}/cinim-rqlite.XXXXXX")
-  # p is the variable of the loop inside the single-quoted trap
-  # shellcheck disable=SC2154
-  trap 'for p in "${rqpids[@]}"; do kill "$p" 2>/dev/null; done; wait; rm -rf "$rqdir"' EXIT
   # a port that something already listens on is another database (an rqlite of an earlier run, a scratch container): the tests would talk to ITS data, which has the schema of another day, and fail
   # or pass for no reason of their own (a container left on 24601 did, for weeks)
   for ((i = 0; i < jobs; i++)); do
@@ -109,6 +123,7 @@ elif [ $need_db = 1 ]; then
   for ((i = 0; i < jobs; i++)); do
     name=cinim-rqlite-$i
     docker rm -f $name >/dev/null 2>&1       # always a fresh, empty database: what an earlier run left in it must not matter
+    containers+=("$name")                    # before it is started: a run stopped here still removes it
     docker run -d --name $name -p 127.0.0.1:$((24600 + i)):4001 --tmpfs /rqlite/file:rw,size=512m,mode=1777 rqlite/rqlite:latest -fk -disco-mode= >/dev/null || exit 2
   done
   for ((i = 0; i < jobs; i++)); do
@@ -116,7 +131,6 @@ elif [ $need_db = 1 ]; then
   done
 fi
 export jobs asan san sandir
-probe_pid=""
 if [ $need_db = 1 ] && [ "${CINIM_TEST_DBPROBE:-0}" = 1 ]; then
   : > build/test-logs/dbprobe.txt
   probe() {
@@ -191,7 +205,7 @@ one() {   # file slot
 export -f one
 # a free slot number for every job: xargs -P gives no slot, so a slot is a lock directory
 slotdir=$(mktemp -d)
-trap 'for p in "${rqpids[@]}"; do kill "$p" 2>/dev/null; done; wait; rm -rf "$slotdir" "${rqdir:-}"' EXIT; export slotdir
+export slotdir
 run() {
   for ((s = 0; s < jobs; s++)); do
     if mkdir "$slotdir/$s" 2>/dev/null; then one "$1" $s; rmdir "$slotdir/$s"; return; fi
@@ -202,6 +216,7 @@ export -f run
 printf '%s\n' "${files[@]}" | xargs -P "$jobs" -I{} bash -c 'run {}' | tee build/test-logs/summary.txt
 if [ -n "$probe_pid" ]; then
   kill "$probe_pid" 2>/dev/null; wait "$probe_pid" 2>/dev/null
+  probe_pid=""
   for col in 3 4; do
     awk -v c=$col '{print $c}' build/test-logs/dbprobe.txt | LC_ALL=C sort -n | LC_ALL=C awk -v n="$([ $col = 3 ] && echo query || echo write)" \
       '{a[NR]=$1} END {if (NR) {i95 = int(NR * 0.95); if (i95 < 1) i95 = 1; printf "dbprobe %s: %d samples, p50 %.3f s, p95 %.3f s, max %.3f s\n", n, NR, a[int((NR + 1) / 2)], a[i95], a[NR]}}'
@@ -209,10 +224,11 @@ if [ -n "$probe_pid" ]; then
   LC_ALL=C awk '$3 > 1 || $4 > 1 {print "dbprobe slow: " $0 "  (time worker query write load)"}' build/test-logs/dbprobe.txt | head -30
 fi
 fails=$(wc -l <build/test-logs/failed.txt)
+! grep -q "/integration-" build/test-logs/failed.txt || keepdb=1
 if [ "$fails" -gt 0 ]; then
   echo "== what failed, from the XML of the results (a file that did not compile has none: see its log)"
   ( shopt -s nullglob; xml=(build/test-results/*.xml); [ ${#xml[@]} -eq 0 ] || build/testresults failures "${xml[@]}" )
 fi
+[ -z "${leaks_unchecked:-}" ] || echo "$leaks_unchecked"
 echo "$(( $(wc -l <build/test-logs/passed.txt) )) files ok, $fails failed"
 exit $(( fails > 100 ? 100 : fails ))
-[ -z "${leaks_unchecked:-}" ] || echo "$leaks_unchecked"
