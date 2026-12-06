@@ -21,11 +21,9 @@ let
   # the controller's own memory (sqlite): which Pods it made and whether their end was reported - what a restarted
   # controller adopts (D-29). Keep it on a volume that survives a restart of the controller.
   stateDir = getEnv("CINIM_STATE_DIR", getCurrentDir() / "state")
-  # load_kube_config() (kubernetes-client/c) always dials whatever "current-context" says in the file, with
-  # no per-call override - it silently follows the shared ~/.kube/config if this is left empty, which drifts
-  # under other unrelated work in this environment. CINIM_KUBECONFIG pins a specific file/context so this
-  # service does not depend on the ambient current-context.
-  kubeconfig = getEnv("CINIM_KUBECONFIG", "")
+  # where the Kubernetes API is when the controller runs outside a cluster (a `kubectl proxy`, http://127.0.0.1:8001); empty: the Pod's own ServiceAccount. There is no kubeconfig
+  # (src/jobcontroller/k8s.nim): a file follows the shared current-context and drifts under unrelated work.
+  kubeApi = getEnv("CINIM_KUBE_API", "")
   # IAM-003, D-62: the one-time token with which this controller enrols at core; core started the Pod with it. The credential that core gives in exchange is kept in memory
   # and sent in every poll. The controller does not look after its own identity: core watches that it enrolls and is heard, and deletes it and starts another when it is not.
   bootstrapToken = getEnv("CINIM_BOOTSTRAP_TOKEN", "")
@@ -154,7 +152,7 @@ type DrainWork = object
 
 proc main() =
   setStdIoUnbuffered()           # a supervisor that kills the process must still find its log complete
-  let k = connectK8s(ns, kubeconfig)
+  let k = connectK8s(ns, kubeApi)
   # the shim of a step reaches the core with the controller's transport keys, which it gets as a Secret of the namespace; whether the steps stream their logs is the core's to say
   # (the addresses in ControllerConfig), so the Secret is made whenever the keys are there
   k.ensureShimAssets(shimBinPath, certs, withCerts = fileExists(certs / "tls" / "client.key"))

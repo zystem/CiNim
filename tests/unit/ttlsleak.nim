@@ -70,11 +70,10 @@ suite "NFR-013 a TLS context does not outlive what it was made for":
     checkKept(kept)
 
   test "NFR-013 a request to the Kubernetes API, one that fails to connect among them, keeps nothing":
-    let transport = httpsTransport("127.0.0.1", "1", dir / "token", tls / "ca.pem")
+    let kube = inClusterAt("127.0.0.1", "1", dir / "token", tls / "ca.pem")
     var failed = 0
     let kept = keptKiB:
-      try: discard transport("GET", "/api/v1/namespaces/x", "")
-      except CatchableError: inc failed
+      if kube.getObject("Namespace", "", "x").error.len > 0: inc failed
     check failed == calls + 50                    # nothing listens on port 1: every call made its client and its context, and failed
     checkKept(kept)
 

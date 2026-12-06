@@ -133,7 +133,7 @@ proc uncheckedDownload*(path, text: string): seq[Finding] =
 
 proc unpinnedSource*(path, text: string): seq[Finding] =
   ## What a build takes from outside is named by something that does not move: a base image by its digest (`FROM image:tag@sha256:...`; `scratch` and an `ARG`'s value are not looked at), an image of the pipeline
-  ## the same, and a source tree by its commit (`git clone` follows a tag or a branch, which can be moved: fetch the commit, tools/k8s/build_client.sh `fetch_commit`). The exception is the tag of our own
+  ## the same, and a source tree by its commit (`git clone` follows a tag or a branch, which can be moved: fetch the commit, as the libsodium layer of tools/image/Dockerfile.deps does). The exception is the tag of our own
   ## hsmgate (`HSMGATE_REF`, which Renovate moves).
   if path.startsWith("tests/") or path.startsWith("docs") or path.startsWith("deploy/examples/"): return       # the examples are the reader's to pin (Renovate leaves them too)
   for i, raw in toSeq(text.splitLines):
@@ -147,7 +147,7 @@ proc unpinnedSource*(path, text: string): seq[Finding] =
       if q.len >= 3 and q[1].contains('/') and q[1].contains(':') and not q[1].contains(" ") and "@sha256:" notin q[1]:
         result.add (path, i + 1, "the image " & q[1] & " has no digest")
     if (path.contains("Dockerfile") or path.endsWith(".sh")) and "git clone" in line and "HSMGATE_REF" notin line:
-      result.add (path, i + 1, "`git clone` follows a tag or a branch: fetch the commit (fetch_commit in tools/k8s/build_client.sh)")
+      result.add (path, i + 1, "`git clone` follows a tag or a branch: fetch the commit (as the libsodium layer of tools/image/Dockerfile.deps does)")
 
 const
   docRoots = ["src/", "tools/", "deploy/", "tests/", "proto/", "lua/", "docs/", ".ci/"]
@@ -205,7 +205,7 @@ suite "CLAUDE.md rules: each rule sees a violation":
     check unpinnedSource("tools/image/Dockerfile.x", "FROM nimlang/nim:2.4.0@sha256:e35e49da9bb8a5d4562f9c4f8afc1945c9cdeb525b2a9b3e76431d0556ac0c8f AS b\nFROM scratch\nFROM ${DEPS_IMAGE} AS x\n").len == 0
     check unpinnedSource(".ci/pipeline.lua", "local GIT = \"alpine/git:v2.47.2\"\n").len == 1
     check unpinnedSource(".ci/pipeline.lua", "local GIT = \"alpine/git:v2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c\"\nlocal X = \"set -eu\\nsh\"\n").len == 0
-    check unpinnedSource("tools/k8s/x.sh", "git clone -q --depth 1 --branch v1 https://github.com/a/b b\n").len == 1
+    check unpinnedSource("tools/x/x.sh", "git clone -q --depth 1 --branch v1 https://github.com/a/b b\n").len == 1
     check unpinnedSource("tools/image/Dockerfile.test", "RUN git clone -q --depth 1 --branch \"${HSMGATE_REF}\" https://github.com/zystem/hsmgate.git /src\n").len == 0
   test "an archive that is downloaded and unpacked without a check of its SHA-256 is refused":
     check uncheckedDownload("tools/image/Dockerfile.x", "RUN curl -fsSL \"https://h/releases/download/v1/a.tar.xz\" | tar xJ -C /tmp\n").len == 1
@@ -356,6 +356,10 @@ suite "CLAUDE.md rules: the repository keeps them":
         let want = ask.split(" >= ")[1].strip
         check lock.hasKey(name)
         if lock.hasKey(name): check atLeast(lock[name]["version"].getStr, want)
+      elif " == " in ask:
+        let name = ask.split(" == ")[0].strip
+        check lock.hasKey(name)
+        if lock.hasKey(name): check lock[name]["version"].getStr == ask.split(" == ")[1].strip     # a version asked for exactly is the one that is locked
       else: check false              # a form of `requires` that this test does not read: teach it
     check asked > 5
   test "the files that a visitor of the repository looks for are there (the community profile of GitHub)":

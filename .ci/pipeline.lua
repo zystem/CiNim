@@ -3,7 +3,7 @@
 -- is rolled out. The rest is theirs: `j:checkout()` puts the commit in `src` (the mirror of the repository is a cache of the organisation), `j:image{...}` builds an image and pushes it (is it there already, tag the
 -- image of the last good commit, copy to other registries, the login), `run.tag` is the tag, `run.source` the commit and the last good one.
 --   1. `prep` (D-82): the commit checked out, the hashes of what the libraries and the tests images are made of, and the files that differ between the last good commit and this one,
---   2. `deps`: the image of the libraries (libsodium, nghttp2, the Kubernetes C client, the nimble packages; tools/image/Dockerfile.deps) as `cinim-deps:<hash>`, and the image of the tests
+--   2. `deps`: the image of the libraries (libsodium, nghttp2, the nimble packages; tools/image/Dockerfile.deps) as `cinim-deps:<hash>`, and the image of the tests
 --      (tools/image/Dockerfile.test: Nim on glibc as on a workstation, the system libraries, the nimble packages and `rqlited`) as `cinim-test:<hash>`, each made once and found in the registry afterwards,
 --   3. side by side, and the first failure stops the other: the images of the components (`ci.matrix`: each in a job of its own that checks the commit out and calls `j:image`; an image that nothing changed for is the
 --      image of the last good commit under the new tag) and the tests (`tools/test/run.sh` in a Pod of the test image: the integration tests start their own `rqlited` processes, no Docker; `TEST_JOBS`
@@ -35,11 +35,11 @@ local COMPONENTS = { { target = "core", image = "cinim" }, { target = "controlle
                      { target = "conductor", image = "cinim-conductor" },
                      { target = "ui", image = "cinim-ui" } }
 
--- What the checked-out commit says, returned to the script as outputs: DEPS (the hash of what the image of the libraries is made of: cinim.nimble, cinim.lock, the script of the Kubernetes client and the Dockerfile), TESTDEPS
+-- What the checked-out commit says, returned to the script as outputs: DEPS (the hash of what the image of the libraries is made of: cinim.nimble, cinim.lock and the Dockerfile), TESTDEPS
 -- (cinim.nimble, cinim.lock and the Dockerfile of the tests), HELMDEPS (Chart.lock), and what changed since BASE (D-82). The commit is in `src`, its history in `mirror.git` (`j:checkout()`).
 local FACTS = [[
 set -eu
-deps=$(cat src/cinim.nimble src/cinim.lock src/tools/k8s/build_client.sh src/tools/image/Dockerfile.deps | sha256sum | cut -c1-16)
+deps=$(cat src/cinim.nimble src/cinim.lock src/tools/image/Dockerfile.deps | sha256sum | cut -c1-16)
 tests=$(cat src/cinim.nimble src/cinim.lock src/tools/image/Dockerfile.test | sha256sum | cut -c1-16)
 helm=$(sha256sum < src/deploy/charts/cinim-shard/Chart.lock | cut -c1-16)
 # D-82: the files that differ between BASE (the last good commit, told by the platform) and the commit, reduced to the areas of the tree (`src/core`, `docs`, ...) and the changed test files: what the
@@ -201,7 +201,7 @@ local IMAGE_PARTS = { core = {"core"}, controller = {"jobcontroller", "shim"}, c
 local SPEAK_PROTO = { core = true, controller = true, conductor = true }     -- the images that have the types of the messages
 local RUN_LUA = { core = true, conductor = true }                            -- the images that run Lua and have its stubs
 local BUILD_ALL = { ["cinim.nimble"] = true, ["cinim.lock"] = true, ["config.nims"] = true, ["nim.cfg"] = true, ["tools/image/build-static.sh"] = true, ["tools/image/Dockerfile.deps"] = true,
-                    ["tools/k8s"] = true, ["tools/proto"] = true, ["tools/shim"] = true, ["tools/grpc"] = true }        -- the build of everything
+                    ["tools/proto"] = true, ["tools/shim"] = true, ["tools/grpc"] = true }        -- the build of everything
 local TESTS_ALL = { ["tests/support"] = true, ["tests/certs"] = true, ["tests/vectors"] = true, ["tests/contract"] = true, ["tools/test"] = true, [".ci"] = true, ["deploy"] = true,
                     ["tools/image/Dockerfile.test"] = true }                     -- what every test may depend on, and not an image
 local NOTHING = { docs = true, ["docs-tr"] = true, [".claude"] = true, [".gitignore"] = true, LICENSE = true }       -- changes that no image and no test depends on

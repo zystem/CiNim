@@ -36,6 +36,32 @@
         "sha1": "31bd715d055f89d42e59911a8c2fb815e5d49d32"
       }
     },
+    "yyjson": {
+      "version": "1.0.0",
+      "vcsRevision": "568ac42ca4cf59fa3ce60454699a535c2837ae4b",
+      "url": "https://github.com/zystem/nim-yyjson",
+      "downloadMethod": "git",
+      "dependencies": [
+        "nim"
+      ],
+      "checksums": {
+        "sha1": "dd064ed04d38a8e268b287737cf47f75a087bf7d"
+      }
+    },
+    "kubeclient": {
+      "version": "0.2.0",
+      "vcsRevision": "07811f2b2ce8b8a3dcf831eb1629108f73bef8bd",
+      "url": "https://github.com/zystem/nim-kubeclient",
+      "downloadMethod": "git",
+      "dependencies": [
+        "nim",
+        "yyjson",
+        "unittest2"
+      ],
+      "checksums": {
+        "sha1": "18ea7d4111fead8bbc74667451e276fe1759a351"
+      }
+    },
     "db_connector": {
       "version": "0.1.0",
       "vcsRevision": "29450a2063970712422e1ab857695c12d80112a6",

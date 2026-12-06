@@ -11,3 +11,7 @@ when defined(release):
 
 # nimgrpc (nimble package; the shim's transport on the branch shim-grpc) links a static nghttp2 from /opt/nghttp2 (include/ and lib/libnghttp2.a); NGHTTP2_PREFIX names another place
 if existsEnv("NGHTTP2_PREFIX"): switch("define", "nghttp2Prefix=" & getEnv("NGHTTP2_PREFIX"))
+
+# yyjson (a dependency of kubeclient) puts `{.passC: "-std=c99".}` into every C file of the program, and the inline `asm` of nimgrpc (`cpuRelax`, h2/blocking.nim) does not compile
+# in strict C99 ("'asm' undeclared"; found 2026-12-06 with yyjson 1.0.0 and 1.0.1). GNU C is what gcc builds without the flag; the cure is in yyjson (the flag for its own file only).
+switch("passC", "-std=gnu99")

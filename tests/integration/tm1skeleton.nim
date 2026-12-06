@@ -15,21 +15,20 @@
 ## suite also drives it over ssh (stop/start) and gives the Pods its LogIngest/StepReport addresses. Without it, core runs as a
 ## local process and the Pod-side scenarios are skipped.
 ##
-## Needs: CINIM_RQLITE_URL (a shard's rqlite), a reachable Kubernetes context, K8S_PREFIX to build the job-controller (the only
-## binary that links the Kubernetes client), CINIM_VLAGENT_URL / CINIM_VICTORIALOGS_URL for the log scenarios, a static nghttp2 in
+## Needs: CINIM_RQLITE_URL (a shard's rqlite), a reachable Kubernetes context (the command in CINIM_KUBECTL, `kubectl` unless told: name the cluster in it, `kubectl --context <name>`),
+## CINIM_VLAGENT_URL / CINIM_VICTORIALOGS_URL for the log scenarios, a static nghttp2 in
 ## /opt/nghttp2 to build with (the keys of the channels are made by the test itself), and
-## CINIM_STATIC_SHIM (tools/shim/build_static.sh's output) so the shim runs in any step image. CINIM_KUBECONFIG pins the
-## Kubernetes context: the official C client always follows the ambient kubeconfig's current-context, which can drift. Otherwise
-## the suite is skipped, like trqlite.nim.
-import std/[unittest, os, osproc, json, strutils, httpclient, strtabs, sequtils, times, uri]
+## CINIM_STATIC_SHIM (tools/shim/build_static.sh's output) so the shim runs in any step image. The job-controller runs here, outside the cluster, and reaches the API server through
+## `kubectl proxy` that this test starts with the same command (CINIM_KUBE_API names a proxy or an API server that is already there: then none is started); it has no kubeconfig of its own, so the
+## ambient current-context cannot make it follow another cluster than the one that `CINIM_KUBECTL` names. Otherwise the suite is skipped, like trqlite.nim.
+import std/[unittest, os, osproc, json, strutils, httpclient, strtabs, sequtils, times, uri, net]
 import common/rqlite
 import ../support/testcerts
 import ../support/freeport
 
 let
   rqliteUrl = getEnv("CINIM_RQLITE_URL")
-  k8sPrefix = getEnv("K8S_PREFIX")
-  kubeconfig = getEnv("CINIM_KUBECONFIG")     # optional, see the module comment above
+  kubeApiGiven = getEnv("CINIM_KUBE_API")     # optional, see the module comment above
   kubectlBase = getEnv("CINIM_KUBECTL", "kubectl")
   ns = "cinim-test"
   certs = testCerts()
@@ -51,9 +50,11 @@ let
   vlagentUrl = getEnv("CINIM_VLAGENT_URL")
   victoriaLogsUrl = getEnv("CINIM_VICTORIALOGS_URL")
   staticShim = getEnv("CINIM_STATIC_SHIM")
+  kubeProxyPort = 18101          # `kubectl proxy`, below 32768 (the kernel's own range starts there)
 
+if kubeApiGiven.len == 0: requireFreePorts("tm1skeleton", [kubeProxyPort])
 if not remoteCore: requireFreePorts("tm1skeleton", [streamPort, stepReportPort, logIngestPort, apiPort])      # the core runs here: its ports must be ours (tests/support/freeport.nim)
-let ready = rqliteUrl.len > 0 and k8sPrefix.len > 0
+let ready = rqliteUrl.len > 0
 let logsReady = vlagentUrl.len > 0 and victoriaLogsUrl.len > 0
 
 # ---------------------------------------------------------------- process management
@@ -70,10 +71,18 @@ proc spawn(exe, log: string; env: StringTableRef): Process =
   ## has already exited (or ignores the signal) while the actual service survives, orphaned under init.
   startProcess("/bin/sh", args = @["-c", "exec " & quoteShell(exe) & " > " & quoteShell(log) & " 2>&1"], env = env)
 
-var core, jobctl, conductor: Process
+proc listensOn(port: int): bool =
+  let sock = newSocket()
+  defer: sock.close()
+  try:
+    sock.connect("127.0.0.1", Port(port), 200)
+    true
+  except CatchableError: false
+
+var core, jobctl, conductor, kubeProxy: Process
 
 proc stopAll() =
-  for p in [core, jobctl, conductor]:
+  for p in [core, jobctl, conductor, kubeProxy]:
     if p != nil:
       try:
         p.terminate()
@@ -259,16 +268,16 @@ proc podName(runId: string; seq, attempt: int): string =
 
 suite "walking skeleton end to end":
   if not ready:
-    test "skipped: CINIM_RQLITE_URL/K8S_PREFIX not set":
+    test "skipped: CINIM_RQLITE_URL not set":
       skip()
   else:
     test "setup: flatten proto imports, build core/job-controller/conductor/shim":
       check certs.len > 0          # the TLS keys of the channels (tests/support/testcerts.nim)
       check execCmd("tools/proto/nim_flatten.sh build/nimproto") == 0
       createDir(buildDir)
-      check execCmd("nim c --hints:off --warnings:off -o:" & quoteShell(buildDir / "core") &
+      check execCmd("nim c --hints:off --warnings:off -d:ssl -o:" & quoteShell(buildDir / "core") &
         " src/core/main.nim") == 0
-      check execCmd("nim c --hints:off --warnings:off -d:k8sPrefix=" & quoteShell(k8sPrefix) &
+      check execCmd("nim c --hints:off --warnings:off -d:ssl" &
         " -o:" & quoteShell(buildDir / "jobcontroller") & " src/jobcontroller/main.nim") == 0
       check execCmd("nim c --hints:off --warnings:off -p:src" &
         " -o:" & quoteShell(buildDir / "conductor") & " src/conductor/main.nim") == 0
@@ -305,7 +314,17 @@ suite "walking skeleton end to end":
         ("CINIM_STATE_DIR", buildDir / "ctrl-state")]   # the controller's sqlite state stays under build/, not in the working directory
       # The addresses the Pod's shim dials and the other policy of the controller (the log wait: short, so that the logs_undelivered scenario below does not take 10 minutes)
       # are the core's to give (D-49); a remote core gives those of its Service in the cluster, which is what the Pods reach.
-      if kubeconfig.len > 0: jcEnv.add ("CINIM_KUBECONFIG", kubeconfig)
+      var kubeApi = kubeApiGiven
+      if kubeApi.len == 0:
+        # the controller has no kubeconfig: `kubectl proxy` of the cluster that CINIM_KUBECTL names is its API server (no token, plain HTTP on this machine)
+        kubeProxy = startProcess("/bin/sh", args = @["-c", "exec " & kubectlBase & " proxy --address=127.0.0.1 --port=" & $kubeProxyPort & " > " & quoteShell(buildDir / "kubectl-proxy.log") & " 2>&1"], env = svcEnv([]))
+        kubeApi = "http://127.0.0.1:" & $kubeProxyPort
+        var waited = 0
+        while waited < 10000 and not listensOn(kubeProxyPort):
+          sleep 200
+          waited += 200
+        check listensOn(kubeProxyPort)
+      jcEnv.add ("CINIM_KUBE_API", kubeApi)
       jobctl = spawn(buildDir / "jobcontroller", buildDir / "jobcontroller.log", svcEnv(jcEnv))
       # the conductor of the organisation (the namespace of the test), with the credential the core makes for it
       let credential = execProcess(buildDir / "core", args = ["conductor-credential", ns, "cond-1"], env = svcEnv({"CINIM_CERTS": certs}),
