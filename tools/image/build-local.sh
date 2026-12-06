@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds images on this machine, much faster than a build Pod for the next build after a change: the dependencies (libsodium, nghttp2, the Kubernetes C client, libcurl, the nimble packages)
+# Builds images on this machine, much faster than a build Pod for the next build after a change: the dependencies (libsodium, nghttp2, the nimble packages)
 # are one image, `cinim-deps:local`, made once from tools/image/Dockerfile.deps; every binary is compiled in a container of it with the source mounted and the
 # C files of Nim kept in build/nimcache/<binary>, so that a change recompiles what it touches and nothing else; the images are put together from tools/image/Dockerfile.local.
 #   tools/image/build-local.sh <tag> [target ...]       targets: core conductor controller ui   (default: core)
 #   REGISTRY=<host[:port]> tools/image/build-local.sh h82 core conductor     also pushes <REGISTRY>/<image>:<tag> with skopeo (plain HTTP registry, as in docs/deployment.md)
-# The images are `cinim` (core), `cinim-conductor`, `cinim-controller` (with the shim) and `cinim-ui`; the storage service is blobgate, an image of its own project (ghcr.io/zystem/blobgate, chart cinim-storage). `FORCE_DEPS=1` makes `cinim-deps:local` again (it is also made again when cinim.nimble or tools/k8s/build_client.sh changed).
+# The images are `cinim` (core), `cinim-conductor`, `cinim-controller` (with the shim) and `cinim-ui`; the storage service is blobgate, an image of its own project (ghcr.io/zystem/blobgate, chart cinim-storage). `FORCE_DEPS=1` makes `cinim-deps:local` again (it is also made again when cinim.nimble, cinim.lock or the Dockerfile changed).
 # For a release use the build Pod (tools/image/kaniko-build.sh): this image is built from the working tree as it is.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -17,11 +17,11 @@ declare -A BINS=([core]="core" [conductor]="conductor" [controller]="controller-
 declare -A STAGE=([core]="Dockerfile.core build" [conductor]="Dockerfile.conductor build" [controller-static]="Dockerfile.controller build-controller" [shim]="Dockerfile.controller build-shim" [ui]="Dockerfile.ui build")
 
 # 1. the dependencies image
-want=$(cat cinim.nimble cinim.lock tools/k8s/build_client.sh "$DEPSFILE" | sha256sum | cut -c1-16)
+want=$(cat cinim.nimble cinim.lock "$DEPSFILE" | sha256sum | cut -c1-16)
 have=$(docker image inspect cinim-deps:local --format '{{index .Config.Labels "cinim.deps"}}' 2>/dev/null || true)
 if [ "${FORCE_DEPS:-}" = 1 ] || [ "$want" != "$have" ]; then
-  echo "== cinim-deps:local (libzmq, libsodium, the Kubernetes client, nimble packages: a few minutes the first time)"
-  CTX=$(mktemp -d); mkdir -p "$CTX/tools/k8s"; cp cinim.nimble cinim.lock "$CTX/"; cp tools/k8s/build_client.sh "$CTX/tools/k8s/"
+  echo "== cinim-deps:local (libsodium, nghttp2, nimble packages: a few minutes the first time)"
+  CTX=$(mktemp -d); cp cinim.nimble cinim.lock "$CTX/"
   docker build -q -f "$DEPSFILE" --label "cinim.deps=$want" -t cinim-deps:local "$CTX" >/dev/null
   rm -rf "$CTX"
 fi

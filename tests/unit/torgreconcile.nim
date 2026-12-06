@@ -18,8 +18,8 @@ proc namespaceOf(path: string): string =
   let i = parts.find("namespaces")
   if i >= 0 and i + 1 < parts.len: parts[i + 1] else: ""
 
-proc api(f: Cluster): KubeApi =
-  KubeApi(transport: proc (meth, path, body: string): tuple[code: int, body: string] =
+proc transport(f: Cluster): KubeTransport =
+  proc (meth, path, body: string): tuple[code: int, body: string] =
     f.calls.add meth & " " & path
     case meth
     of "POST":
@@ -43,13 +43,13 @@ proc api(f: Cluster): KubeApi =
           if namespaceOf(p) == ns: f.objects.del p
       (200, "{}")
     of "GET":
-      if path.startsWith("/api/v1/namespaces?labelSelector="):
+      if path.startsWith("/api/v1/namespaces?"):
         let sel = decodeUrl(path.split("labelSelector=")[1]).split('=')      # key=value
         var items = newJArray()
         for p, o in f.objects:
           if p.startsWith("/api/v1/namespaces/") and p.count('/') == 4 and o["metadata"]["labels"]{sel[0]}.getStr == sel[1]: items.add o
         return (200, $(%*{"items": items}))
-      if "/pods?labelSelector=" in path:
+      if "/pods?" in path and "labelSelector=" in path:
         let prefix = path.split('?')[0]
         let sel = decodeUrl(path.split("labelSelector=")[1]).split('=')
         var items = newJArray()
@@ -58,7 +58,9 @@ proc api(f: Cluster): KubeApi =
         return (200, $(%*{"items": items}))
       if "/secrets/" in path: return (403, $(%*{"kind": "Status", "message": "secrets is forbidden: the core may create and delete Secrets, not read them"}))      # T-45
       if path in f.objects: (200, $f.objects[path]) else: (404, "{}")
-    else: (500, "{}"))
+    else: (500, "{}")
+
+proc api(f: Cluster): KubeApi = kubeApiOf(transport(f))
 
 let tlskeys = TlsKeys(ca: "CA", clientPem: "CP", clientKey: "LK")
 
@@ -275,9 +277,9 @@ suite "IAM-003, D-62 the core supervises the controller: a Pod of its own, with 
     let f = Cluster()
     let mk = maker()
     f.made(mk, "acme", controller = false)
-    let blind = KubeApi(transport: proc (meth, path, body: string): tuple[code: int, body: string] =
+    let blind = kubeApiOf(proc (meth, path, body: string): tuple[code: int, body: string] =
       if meth == "GET" and "/pods?" in path: return (403, $(%*{"message": "pods is forbidden"}))
-      api(f).transport(meth, path, body))
+      transport(f)(meth, path, body))
     let r = reconcilePass(blind, mk, tlskeys, @[org("acme")], hooksFor(newRec()), t0, 100)
     check "listing the controller" in r.orgs[0].error and f.pods.len == 0
   test "the supervision alone (between the full passes) replaces a silent controller, touches nothing else, and skips an organisation that has no namespace yet":
@@ -399,9 +401,9 @@ suite "SHD-008 a NetworkPolicy that differs from what the core makes now is repl
     let mk = maker()
     f.made(mk, "acme")
     f.objects[dns]["metadata"]["annotations"]["cinim.io/spec-hash"] = %"stale"
-    let denying = KubeApi(transport: proc (meth, path, body: string): tuple[code: int, body: string] =
+    let denying = kubeApiOf(proc (meth, path, body: string): tuple[code: int, body: string] =
       if meth == "DELETE" and path == dns: return (403, $(%*{"message": "forbidden: delete"}))
-      api(f).transport(meth, path, body))
+      transport(f)(meth, path, body))
     let r = reconcilePass(denying, mk, tlskeys, @[org("acme")], hooksFor(newRec()), 1000, 100)
     check "replacing network policy allow-dns-and-collector" in r.orgs[0].error and r.orgs[0].policiesReplaced.len == 0
 
@@ -585,9 +587,9 @@ suite "SHD-007, SHD-008 retention of a switched-off organisation":
     let mk = maker()
     f.made(mk, "gone", active = false)
     # the namespace cannot be deleted: make DELETE of it fail by answering 500 for its path
-    let broken = KubeApi(transport: proc (meth, path, body: string): tuple[code: int, body: string] =
+    let broken = kubeApiOf(proc (meth, path, body: string): tuple[code: int, body: string] =
       if meth == "DELETE" and path == ns("gone"): return (403, $(%*{"message": "namespaces is forbidden"}))
-      api(f).transport(meth, path, body))
+      transport(f)(meth, path, body))
     let rec = newRec()
     let r = reconcilePass(broken, mk, tlskeys, @[org("gone", "disabled", 1)], hooksFor(rec), 1000, 10)
     check r.purged.len == 0 and rec.forgotten.len == 0

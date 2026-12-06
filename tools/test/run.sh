@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do
 done
 if [ ${#files[@]} -eq 0 ]; then
   [ $integ = 1 ] && for f in tests/integration/t*.nim; do
-    case $f in *tm1skeleton*) continue;; esac     # needs the Kubernetes C client (K8S_PREFIX) and a cluster: name it on the command line
+    case $f in *tm1skeleton*) continue;; esac     # needs a cluster (CINIM_KUBECTL names it) and kubectl: name it on the command line
     files+=("$f")
   done
   [ $unit = 1 ] && for f in tests/unit/t*.nim tests/contract/t*.nim; do        # the protocol contract tests need nothing but the compiler (and buf, which tproto_compat finds in PATH)

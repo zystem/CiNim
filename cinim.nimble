@@ -23,6 +23,9 @@ requires "guildenstern >= 9.0.2"
 # gRPC (nghttp2 + BearSSL) for every channel of the platform: shim, controllers, conductors (docs/shim-grpc.md). It links a static nghttp2 1.61 or later from /opt/nghttp2 (Dockerfile.deps; `-d:nghttp2Prefix=<dir>` for another place).
 # 0.9.0 or later: 0.8.0 closed a hole where a TLS peer that does not read took hundreds of MB of memory (GHSA-6p4v-6g7c-g9hv). 0.3.1 and later have `TlsConfig.share` and the atomic count on the configuration, which `clientTls` (src/common/corechannel.nim) needs: without them the soak died with SIGSEGV in BearSSL within minutes.
 requires "nimgrpc >= 0.9.0"
+# The client of the Kubernetes API (github.com/zystem/nim-kubeclient): the job controller (src/jobcontroller/k8s.nim) and the core (src/core/kubeapi.nim) use it, in place of the C client and of the core's own copy.
+# 0.2.0 has `replace`, the log of a Pod, `remove` with a grace period and the `reason` of a Status, which the controller needs. It needs `-d:ssl --threads:on`.
+requires "kubeclient == 0.2.0"
 
 import std/os
 
@@ -38,16 +41,11 @@ task testcontract, "Run protocol contract tests (need buf and the Python protoc 
   exec "nim c -r --hints:off --warnings:off --outdir:build/tests tests/contract/tproto_v0.nim"
   exec "nim c -r --hints:off --warnings:off --outdir:build/tests tests/contract/tproto_compat.nim"
 
-task testint, "Run integration tests (need a cluster: CINIM_RQLITE_URL, K8S_PREFIX, kubeconfig; see README)":
-  # cluster tests (current kubeconfig context): the Kubernetes exec primitive and the job-controller's spool fallback against a
-  # real Pod (need K8S_PREFIX from tools/k8s/build_client.sh and build/cicd-shim-logging-static, see tools/shim/build_static.sh)
-  for t in ["texec", "tdrain"]:
-    exec "nim c -r --hints:off --warnings:off -d:k8sPrefix=$K8S_PREFIX --outdir:build/tests tests/integration/" & t & ".nim"
+task testint, "Run integration tests (need a cluster: CINIM_RQLITE_URL and the command in CINIM_KUBECTL that names it; see README)":
   exec "nim c -r --hints:off --warnings:off --outdir:build/tests tests/integration/trqlite.nim"
   exec "nim c -r --hints:off --warnings:off -p:src --outdir:build/tests tests/integration/torgruns.nim"     # needs CINIM_RQLITE_URL: a scratch rqlite
   # The end-to-end suite builds and runs core, job-controller and executor-service itself (see the header of
-  # tests/integration/tm1skeleton.nim); only the job-controller links the Kubernetes client, so K8S_PREFIX is read from
-  # the environment there. The channels (gRPC with mutual TLS; the tests make their own keys, tools/grpc/gen_tls.sh) need a static
+  # tests/integration/tm1skeleton.nim); the job-controller reaches the API server through a `kubectl proxy` that the test starts. The channels (gRPC with mutual TLS; the tests make their own keys, tools/grpc/gen_tls.sh) need a static
   # nghttp2 in /opt/nghttp2 (or -d:nghttp2Prefix); the HTTP layer (GuildenStern, D-25) needs no build-time prefix.
   exec "nim c -r --hints:off --warnings:off --outdir:build/tests tests/integration/tm1skeleton.nim"
 

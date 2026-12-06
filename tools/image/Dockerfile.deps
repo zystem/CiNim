@@ -1,6 +1,6 @@
-# The libraries every binary of the platform is built with (libsodium, nghttp2, the Kubernetes C client, the nimble packages), as one image: `cinim-deps:<hash>`, made once
+# The libraries every binary of the platform is built with (libsodium, nghttp2, the nimble packages), as one image: `cinim-deps:<hash>`, made once
 # (tools/image/kaniko-build.sh, deploy/examples/self-build, tools/image/build-local.sh) and named by the components' Dockerfiles with `--build-arg DEPS_IMAGE=`. The hash is
-# that of this file, cinim.nimble, cinim.lock and tools/k8s/build_client.sh: the four things the image is made of.
+# that of this file, cinim.nimble and cinim.lock: the three things the image is made of.
 # Nim 2.4.0 on Alpine, made by github.com/zystem/nim-alpine (the official Alpine images stopped at 2.2.6, whose httpclient is wrong for https through a proxy: see CLAUDE.md)
 FROM ghcr.io/zystem/nim:2.4.0-alpine@sha256:3c12111aec6f5dcc5e5b425cb1b1a81f37435d4ef1d84fa45d6e45aae55b8295
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
@@ -26,9 +26,6 @@ RUN set -eu; W=$(mktemp -d); \
     cmake -S "$W/nghttp2-${NGHTTP2_VERSION}" -B "$W/b" -DENABLE_LIB_ONLY=ON -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DCMAKE_BUILD_TYPE=MinSizeRel \
       -DCMAKE_INSTALL_PREFIX=/opt/nghttp2 -DCMAKE_C_FLAGS="-ffunction-sections -fdata-sections" >/dev/null; \
     cmake --build "$W/b" -j"$(nproc)" --target install >/dev/null; rm -rf "$W"; test -f /opt/nghttp2/lib/libnghttp2.a
-# the Kubernetes C client with libcurl, libwebsockets, libyaml (static)
-COPY tools/k8s/build_client.sh /src/tools/k8s/build_client.sh
-RUN K8S_STATIC=1 /src/tools/k8s/build_client.sh /opt/k8s >/dev/null
 # the nimble packages, in the versions of cinim.lock (made by tools/deps/lock.sh; named by --lockFile), from the two files alone so that this layer is cached
 WORKDIR /src
 COPY cinim.nimble cinim.lock ./

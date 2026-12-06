@@ -11,7 +11,7 @@ type Fake = ref object
   pods: seq[string]                  ## names of the controller Pods the list answers with
 
 proc api(f: Fake): KubeApi =
-  KubeApi(transport: proc (meth, path, body: string): tuple[code: int, body: string] =
+  kubeApiOf(proc (meth, path, body: string): tuple[code: int, body: string] =
     f.calls.add meth & " " & path
     if meth == "POST":
       f.bodies[path] = parseJson(body)
@@ -19,7 +19,7 @@ proc api(f: Fake): KubeApi =
       if path in f.exists: return (409, "{}")
       return (201, "{}")
     if path in f.absent: return (404, "{}")
-    if meth == "GET" and "/pods?labelSelector=" in path:
+    if meth == "GET" and "/pods?" in path and "labelSelector=" in path:
       var items = newJArray()
       for n in f.pods: items.add %*{"metadata": {"name": n}}
       return (200, $(%*{"items": items}))
@@ -346,7 +346,7 @@ suite "SHD-007 creating, switching off, deleting":
     let r = disable(api(f), cfg(true), "acme")
     check r.ok
     check f.calls == @["DELETE /apis/networking.k8s.io/v1/namespaces/cinim-001/ingresses/org-acme",
-                       "GET /api/v1/namespaces/cinim-001-acme/pods?labelSelector=app.kubernetes.io%2Fname%3Dcinim-job-controller",
+                       "GET /api/v1/namespaces/cinim-001-acme/pods?limit=200&labelSelector=app.kubernetes.io%2Fname%3Dcinim-job-controller",
                        "DELETE /api/v1/namespaces/cinim-001-acme/pods/cinim-job-controller-2"]
   test "an object that is already gone does not stop switching off":
     let f = Fake(absent: @["/apis/networking.k8s.io/v1/namespaces/cinim-001/ingresses/org-acme"])
