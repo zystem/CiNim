@@ -4,7 +4,7 @@
 import std/[os, json, strutils, times, base64, options]
 import kubeclient
 from yyjson import JsonVal, writeJson
-import ../common/[kubeconn, quantity]
+import ../common/quantity
 import backend, podsec, runvolume, shardsettings
 
 type K8s* = object
@@ -30,7 +30,7 @@ proc connectK8s*(ns, apiBase: string): K8s =
     except KubeError as e:
       stderr.writeLine "jobcontroller: " & e.msg & " (outside a cluster set CINIM_KUBE_API, for example to a `kubectl proxy`)"
       quit 1
-  K8s(client: newKubeClient(cfg), ns: ns)
+  K8s(client: newClient(cfg), ns: ns)
 
 # What the module asks of the API. A name that the client refuses (it raises ValueError and sends nothing) is an answer like any other failure here: the controller must not die of it.
 proc create(k: K8s; r: Resource; json: string): WriteResult =

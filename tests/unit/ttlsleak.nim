@@ -4,6 +4,7 @@
 import std/[unittest, os, osproc, net, strutils]
 import ../../src/core/[kubeapi, transitclient]
 import ../../src/common/[ldapclient, tlsctx]
+from kubeclient import nil
 
 const
   calls = 400
@@ -75,6 +76,18 @@ suite "NFR-013 a TLS context does not outlive what it was made for":
     let kept = keptKiB:
       if kube.getObject("Namespace", "", "x").error.len > 0: inc failed
     check failed == calls + 50                    # nothing listens on port 1: every call made its client and its context, and failed
+    checkKept(kept)
+
+  test "NFR-013 a client of the Kubernetes API that is made and dropped takes its TLS context with it (kubeclient 0.2.1 and later)":
+    ## The clients are made once in a process, but a thread that starts again makes its own: 0.2.0 kept the context of every client for ever (the platform had a transport of
+    ## its own until 0.2.1). The library counts the contexts of its transports, so this holds under a sanitizer too.
+    let before = kubeclient.tlsContextsInUse()
+    var failed = 0
+    let kept = keptKiB:
+      let kube = inClusterAt("127.0.0.1", "1", dir / "token", tls / "ca.pem")
+      if kube.getObject("Namespace", "", "x").error.len > 0: inc failed
+    check failed == calls + 50
+    check kubeclient.tlsContextsInUse() == before
     checkKept(kept)
 
   test "NFR-013 a call of the key service over mutual TLS keeps nothing":
