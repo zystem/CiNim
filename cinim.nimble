@@ -24,8 +24,9 @@ requires "guildenstern >= 9.0.2"
 # 0.9.0 or later: 0.8.0 closed a hole where a TLS peer that does not read took hundreds of MB of memory (GHSA-6p4v-6g7c-g9hv). 0.3.1 and later have `TlsConfig.share` and the atomic count on the configuration, which `clientTls` (src/common/corechannel.nim) needs: without them the soak died with SIGSEGV in BearSSL within minutes.
 requires "nimgrpc >= 0.9.0"
 # The client of the Kubernetes API (github.com/zystem/nim-kubeclient): the job controller (src/jobcontroller/k8s.nim) and the core (src/core/kubeapi.nim) use it, in place of the C client and of the core's own copy.
-# 0.2.0 has `replace`, the log of a Pod, `remove` with a grace period and the `reason` of a Status, which the controller needs. It needs `-d:ssl --threads:on`.
-requires "kubeclient == 0.2.0"
+# 0.2.0 has `replace`, the log of a Pod, `remove` with a grace period and the `reason` of a Status, which the controller needs; 0.2.1 destroys the TLS context of a client with it and turns
+# the IndexDefect of a cut-short answer into a failed call (before it, the platform had a transport of its own for both). It needs `-d:ssl --threads:on`.
+requires "kubeclient == 0.2.1"
 
 import std/os
 

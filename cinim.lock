@@ -49,8 +49,8 @@
       }
     },
     "kubeclient": {
-      "version": "0.2.0",
-      "vcsRevision": "07811f2b2ce8b8a3dcf831eb1629108f73bef8bd",
+      "version": "0.2.1",
+      "vcsRevision": "a3ae02e75c7a2e4ad5170f23a96103b6dd364aeb",
       "url": "https://github.com/zystem/nim-kubeclient",
       "downloadMethod": "git",
       "dependencies": [
@@ -59,7 +59,7 @@
         "unittest2"
       ],
       "checksums": {
-        "sha1": "18ea7d4111fead8bbc74667451e276fe1759a351"
+        "sha1": "6f9d95f60673a8bb9e8cffa9d23b577f6562717f"
       }
     },
     "db_connector": {

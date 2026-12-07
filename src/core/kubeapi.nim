@@ -5,7 +5,6 @@
 import std/[json, httpclient, locks]
 from kubeclient import nil
 from yyjson import JsonVal, writeJson
-import ../common/kubeconn
 
 type
   KubeTransport* = proc (meth, path, body: string): tuple[code: int, body: string] {.closure.}
@@ -27,7 +26,7 @@ func available*(k: KubeApi): bool = k.ready
 
 # One call at a time through the clients of this process. A client keeps one TLS context and a closure, and ORC counts the references to them without atomics: two threads that call through
 # the same client (the HTTP threads share the one of api.nim) would corrupt the count. The calls are few and each is short, and a lock that is no allocation leaves nothing for LeakSanitizer.
-# The clients are made once, at the start of a process or of a thread, never for a request (NFR-013): the context of a client is destroyed with it (common/kubeconn.nim).
+# The clients are made once, at the start of a process or of a thread, never for a request (NFR-013): the context of a client is destroyed with it (kubeclient 0.2.1 and later).
 var callLock: Lock
 initLock(callLock)
 
@@ -133,14 +132,14 @@ const requestTimeoutMs = 15000
 
 proc inClusterAt*(host, port, tokenFile, caFile: string): KubeApi =
   ## the Kubernetes API at `host:port` over TLS, checked against `caFile`, with the token of `tokenFile` (read again for every request: a projected ServiceAccount token is rotated by the kubelet)
-  KubeApi(ready: true, client: newKubeClient(kubeclient.ClusterConfig(apiBase: "https://" & host & ":" & port, tokenFile: tokenFile, caFile: caFile, timeoutMs: requestTimeoutMs)))
+  KubeApi(ready: true, client: kubeclient.newClient(kubeclient.ClusterConfig(apiBase: "https://" & host & ":" & port, tokenFile: tokenFile, caFile: caFile, timeoutMs: requestTimeoutMs)))
 
 proc inCluster*(): KubeApi =
   ## the Pod's own ServiceAccount; not available when there is none, i.e. outside a cluster
   try:
     var cfg = kubeclient.inClusterConfig()
     cfg.timeoutMs = requestTimeoutMs
-    KubeApi(ready: true, client: newKubeClient(cfg))
+    KubeApi(ready: true, client: kubeclient.newClient(cfg))
   except kubeclient.KubeError:
     KubeApi()
 
