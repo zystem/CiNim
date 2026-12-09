@@ -1,13 +1,14 @@
 #!/bin/bash
 # Runs the unit and integration test files in parallel: tools/test/run.sh [-j N] [-u|-i] [file.nim ...]
-#   -j N   workers (default 8); every worker has its own scratch rqlite in a Docker container (RAM-backed), so the suites do not meet in one database
+#   -j N   workers (default 8); every worker has its own scratch rqlite cluster (2 nodes, RAM-backed), so the suites do not meet in one database
 #   -u|-i  only the unit tests (and the protocol contract tests, tests/contract) / only the integration tests (default: both)
-# The integration tests need a scratch rqlite each. With Docker they are containers (cinim-rqlite-N, ports 24600+N), made new at every run and removed when it ends (an interrupted run too; a test that was running then goes on until it ends by itself: `timeout` gives it a process
+# The integration tests need a scratch rqlite each: a cluster of two nodes behind an address that hands each connection to the next ready node (below, at CINIM_TEST_RQLITE_NODES). With Docker the
+# nodes are containers (cinim-rqlite-N-K, the host's network), made new at every run and removed when it ends (an interrupted run too; a test that was running then goes on until it ends by itself: `timeout` gives it a process
 # group of its own). They are LEFT RUNNING when an integration test failed, for a look into the database, or with CINIM_TEST_KEEP_DB=1; the run then says the command that removes them (tests/unit/trunsh.nim).
 # CINIM_TEST_NICE=<n> runs the compilers and the tests at that nice value, so that the databases (not niced) answer first on a busy machine.
 # CINIM_TEST_FILE_TIMEOUT=<seconds> (default 900) is what a file may take, compiling it included: a file that hangs is killed and reported as failed ("TIMED OUT"), and the run goes on, instead of one
 # file holding the pool until the whole run is killed by its own limit (a run of the pipeline once lost two hours to one file, with no word of which).
-# Without Docker, or with CINIM_RQLITE_BIN=<path of rqlited>, they are rqlited processes of this script (ports 24600+N and 24700+N, data in /dev/shm when it has room, else in the temporary directory), stopped when it ends:
+# Without Docker, or with CINIM_RQLITE_BIN=<path of rqlited>, they are rqlited processes of this script (data in /dev/shm when it has room, else in the temporary directory), stopped when it ends:
 # this is how the pipeline of the repository runs the tests in a Pod (.ci/pipeline.lua; tools/image/Dockerfile.test has rqlited).
 # CINIM_TEST_DBPROBE=1 measures the databases while the tests run: every second a trivial query and a one-row write to each worker's rqlite, with the load average, into build/test-logs/dbprobe.txt
 # (time, worker, query s, write s, load); at the end the percentiles are printed, and the samples above one second (a test waits 8 s for a frame of a hub that waits for a query: tconductorhub).
@@ -76,12 +77,32 @@ export leaks_unchecked
 need_db=0; for f in "${files[@]}"; do case $f in tests/integration/*) need_db=1;; esac; done
 native=${CINIM_RQLITE_BIN:-}
 [ -z "$native" ] && ! command -v docker >/dev/null && native=$(command -v rqlited || true)
+# The rqlite of a worker is a cluster of CINIM_TEST_RQLITE_NODES nodes (2, or 3; never one: the owner's rule of 2026-12-09, a single node has no forwarding to a leader, no election and no change of
+# leader) behind tools/test/rqproxy.nim, which hands each connection to the next ready node, as the Service of the shard's rqlite does: the tests' calls reach followers and go through the forwarding.
+# Ports, from CINIM_TEST_PORT_BASE (24600; tests/unit/trunsh.nim runs this script on another base): the address of worker N is base+N, node K of it listens on base+200+200K+N (HTTP) and
+# base+300+200K+N (Raft). All are below 32768 (the kernel's own range starts there; the owner's rule of 2026-11-18).
+rqnodes=${CINIM_TEST_RQLITE_NODES:-2}
+pbase=${CINIM_TEST_PORT_BASE:-24600}
+# the image of the nodes in the Docker way, a version and its digest (Renovate moves both: renovate.json; the same version as RQLITE_VERSION of tools/image/Dockerfile.test, which the pipeline runs)
+rqimage=rqlite/rqlite:10.5.1@sha256:dd1b7904befd8ac499d2d5e65833435a42cf77cd2cb292cd9877ec48f42866db
 rqpids=()
 containers=()          # what this run started in Docker
 keepdb=${CINIM_TEST_KEEP_DB:-0}
 probe_pid=""
 rqdir=""
 slotdir=""
+if [ $need_db = 1 ]; then
+  case $rqnodes in 2|3) ;; *) echo "CINIM_TEST_RQLITE_NODES is $rqnodes: the tests' rqlite is a cluster of 2 or 3 nodes, never one"; exit 2;; esac
+  [ "$jobs" -le 100 ] || { echo "at most 100 workers: their ports would meet ($jobs asked for)"; exit 2; }
+  [ $((pbase + 300 + 200 * (rqnodes - 1) + jobs - 1)) -lt 32768 ] || { echo "CINIM_TEST_PORT_BASE $pbase: the ports would reach the kernel's own range (32768 and above)"; exit 2; }
+fi
+node_http() { echo $((pbase + 200 + 200 * $2 + $1)); }       # worker node
+node_raft() { echo $((pbase + 300 + 200 * $2 + $1)); }
+node_args() {   # worker node datadir: the command line of a node of the cluster of a worker
+  local w=$1 k=$2 join="" j
+  for ((j = 0; j < rqnodes; j++)); do join="$join${join:+,}127.0.0.1:$(node_raft "$w" $j)"; done
+  echo "-node-id n$w-$k -http-addr 127.0.0.1:$(node_http "$w" "$k") -raft-addr 127.0.0.1:$(node_raft "$w" "$k") -bootstrap-expect $rqnodes -join $join -fk -disco-mode= $3"
+}
 cleanup() {
   local p
   [ -z "$probe_pid" ] || kill "$probe_pid" 2>/dev/null
@@ -94,53 +115,75 @@ cleanup() {
   rm -rf "$slotdir" "$rqdir"
 }
 trap cleanup EXIT
-if [ $need_db = 1 ] && [ -n "$native" ]; then
-  # RAM (faster, and no fsync to wait for) when /dev/shm has 150 MB for every worker (a container has 64 MiB of it by default; a job of the pipeline asks for more with `shm`), else the temporary directory
-  shm=""; [ -d /dev/shm ] && [ "$(df -Pk /dev/shm | awk 'NR==2 {print $4}')" -gt $((jobs * 150000)) ] && shm=/dev/shm
-  rqdir=$(mktemp -d "${shm:-${TMPDIR:-/tmp}}/cinim-rqlite.XXXXXX")
+if [ $need_db = 1 ]; then
+  [ -n "$native" ] || command -v docker >/dev/null || { echo "docker (or rqlited: CINIM_RQLITE_BIN) is needed for the integration tests"; exit 2; }
   # a port that something already listens on is another database (an rqlite of an earlier run, a scratch container): the tests would talk to ITS data, which has the schema of another day, and fail
   # or pass for no reason of their own (a container left on 24601 did, for weeks)
   for ((i = 0; i < jobs; i++)); do
-    for port in $((24600 + i)) $((24700 + i)); do
+    ports="$((pbase + i))"
+    for ((k = 0; k < rqnodes; k++)); do ports="$ports $(node_http $i $k) $(node_raft $i $k)"; done
+    for port in $ports; do
       if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
         echo "port $port is in use: another database (an rqlite of an earlier run, or a scratch container) would be talked to instead of a fresh one; stop it first (docker ps, ss -ltnp)"
         exit 2
       fi
     done
   done
+  nim c --hints:off --warnings:off -d:release --nimcache:build/nimcache-rqproxy -o:build/rqproxy tools/test/rqproxy.nim >/dev/null 2>&1 || { echo "run.sh: tools/test/rqproxy.nim does not compile" >&2; exit 2; }
+  # RAM (faster, and no fsync to wait for) when /dev/shm has 150 MB for every node (a container has 64 MiB of it by default; a job of the pipeline asks for more with `shm`), else the temporary directory;
+  # the log of every node and of every address is here too
+  shm=""; [ -d /dev/shm ] && [ "$(df -Pk /dev/shm | awk 'NR==2 {print $4}')" -gt $((jobs * rqnodes * 150000)) ] && shm=/dev/shm
+  rqdir=$(mktemp -d "${shm:-${TMPDIR:-/tmp}}/cinim-rqlite.XXXXXX")
+  nodepids=(); proxypids=()
   for ((i = 0; i < jobs; i++)); do
-    "$native" -node-id "n$i" -http-addr "127.0.0.1:$((24600 + i))" -raft-addr "127.0.0.1:$((24700 + i))" -fk -disco-mode= "$rqdir/$i" >"$rqdir/$i.log" 2>&1 &
-    rqpids+=($!)
-  done
-  for ((i = 0; i < jobs; i++)); do
-    until curl -sf "127.0.0.1:$((24600 + i))/readyz" >/dev/null; do
-      kill -0 "${rqpids[$i]}" 2>/dev/null || { echo "rqlited $i did not start:"; cat "$rqdir/$i.log"; exit 2; }
-      sleep 0.5
+    for ((k = 0; k < rqnodes; k++)); do
+      if [ -n "$native" ]; then
+        # shellcheck disable=SC2046  # the arguments of a node are words
+        "$native" $(node_args $i $k "$rqdir/$i-$k") >"$rqdir/$i-$k.log" 2>&1 &
+        rqpids+=($!); nodepids+=($!)
+      else
+        name=cinim-rqlite-$i-$k
+        docker rm -f "$name" >/dev/null 2>&1     # always a fresh, empty database: what an earlier run left in it must not matter
+        containers+=("$name")                    # before it is started: a run stopped here still removes it
+        # the host's network: the nodes find each other at the addresses they give, as the processes do
+        # shellcheck disable=SC2046  # the arguments of a node are words
+        docker run -d --name "$name" --network host --entrypoint /bin/rqlited --tmpfs /rqlite/file:rw,size=512m,mode=1777 "$rqimage" $(node_args $i $k /rqlite/file/data) >/dev/null || exit 2
+      fi
     done
   done
-elif [ $need_db = 1 ]; then
-  command -v docker >/dev/null || { echo "docker (or rqlited: CINIM_RQLITE_BIN) is needed for the integration tests"; exit 2; }
   for ((i = 0; i < jobs; i++)); do
-    name=cinim-rqlite-$i
-    docker rm -f $name >/dev/null 2>&1       # always a fresh, empty database: what an earlier run left in it must not matter
-    containers+=("$name")                    # before it is started: a run stopped here still removes it
-    docker run -d --name $name -p 127.0.0.1:$((24600 + i)):4001 --tmpfs /rqlite/file:rw,size=512m,mode=1777 rqlite/rqlite:latest -fk -disco-mode= >/dev/null || exit 2
+    for ((k = 0; k < rqnodes; k++)); do
+      n=0
+      until curl -sf "127.0.0.1:$(node_http $i $k)/readyz" >/dev/null; do
+        if [ -n "$native" ]; then kill -0 "${nodepids[$((i * rqnodes + k))]}" 2>/dev/null || { echo "rqlited $i-$k did not start:"; cat "$rqdir/$i-$k.log"; exit 2; }; fi
+        n=$((n + 1)); [ $n -lt 240 ] || { echo "rqlite node $i-$k is not ready after 120 s"; [ -n "$native" ] && cat "$rqdir/$i-$k.log"; exit 2; }
+        sleep 0.5
+      done
+    done
+    nodes_of=""; for ((k = 0; k < rqnodes; k++)); do nodes_of="$nodes_of $(node_http $i $k)"; done
+    # shellcheck disable=SC2086  # the ports are words
+    build/rqproxy $((pbase + i)) $nodes_of >"build/test-logs/rqproxy-$i.log" 2>&1 &
+    rqpids+=($!); proxypids+=($!)
   done
   for ((i = 0; i < jobs; i++)); do
-    until curl -sf "127.0.0.1:$((24600 + i))/readyz" >/dev/null; do sleep 0.5; done
+    until curl -sf "127.0.0.1:$((pbase + i))/readyz" >/dev/null; do
+      kill -0 "${proxypids[$i]}" 2>/dev/null || { echo "the address of worker $i did not start:"; cat "build/test-logs/rqproxy-$i.log"; exit 2; }
+      sleep 0.2
+    done
   done
+  echo "rqlite: $jobs clusters of $rqnodes nodes ($([ -n "$native" ] && echo "rqlited processes" || echo "containers of $rqimage")), worker N at 127.0.0.1:$((pbase))+N (build/test-logs/rqproxy-N.log says which node was ready when)"
 fi
-export jobs asan san sandir
+export jobs asan san sandir pbase
 if [ $need_db = 1 ] && [ "${CINIM_TEST_DBPROBE:-0}" = 1 ]; then
   : > build/test-logs/dbprobe.txt
   probe() {
     local i base q w
     for ((i = 0; i < jobs; i++)); do
-      curl -s -o /dev/null --max-time 30 -XPOST "127.0.0.1:$((24600 + i))/db/execute" -H 'Content-Type: application/json' -d '[["CREATE TABLE IF NOT EXISTS zz_probe (t INTEGER)"]]'
+      curl -s -o /dev/null --max-time 30 -XPOST "127.0.0.1:$((pbase + i))/db/execute" -H 'Content-Type: application/json' -d '[["CREATE TABLE IF NOT EXISTS zz_probe (t INTEGER)"]]'
     done
     while :; do
       for ((i = 0; i < jobs; i++)); do
-        base="127.0.0.1:$((24600 + i))"
+        base="127.0.0.1:$((pbase + i))"
         q=$(LC_ALL=C curl -s -o /dev/null -w '%{time_total}' --max-time 60 "$base/db/query?q=SELECT%201")
         w=$(LC_ALL=C curl -s -o /dev/null -w '%{time_total}' --max-time 60 -XPOST "$base/db/execute" -H 'Content-Type: application/json' -d '[["INSERT INTO zz_probe VALUES (1)"]]')
         echo "$(date +%T) $i $q $w $(cut -d' ' -f1 /proc/loadavg)" >> build/test-logs/dbprobe.txt
@@ -153,7 +196,7 @@ fi
 one() {   # file slot
   f=$1; slot=$2; kind=$(basename "$(dirname "$f")"); name=$(basename "$f" .nim); log=build/test-logs/$kind-$name.log
   mkdir -p build/tests/$kind     # unit and integration files may share a name (tstream): their binaries, their logs and their caches of the compiler must not meet (two compiles into one cache failed at the link, now and then)
-  case $f in tests/integration/*) export CINIM_RQLITE_URL=http://127.0.0.1:$((24600 + slot));; *) unset CINIM_RQLITE_URL;; esac
+  case $f in tests/integration/*) export CINIM_RQLITE_URL=http://127.0.0.1:$((pbase + slot));; *) unset CINIM_RQLITE_URL;; esac
   start=$(date +%s); san_note=""
   res=build/test-results/$kind-$name.xml
   export CINIM_TEST_XML="$PWD/$res"
