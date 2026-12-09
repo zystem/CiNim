@@ -25,6 +25,11 @@ suite "PIP-014 locks of jobs":
     proc rowsOf(run: string): seq[string] =
       for r in c.readRows(run): result.add r.key & ":" & r.kind & ":" & r.payload
     proc now(): int64 = getTime().toUnix()
+    var unlocks = 0
+    proc unl(): string =
+      ## the key of a call of `unlock` (a call of one run has a key of its own in its journal)
+      inc unlocks
+      "unlock#" & $unlocks
     proc leaseUntil(run: string): int64 =
       c.query(%*[["SELECT lease_until FROM runs WHERE id = ?", run]])["results"][0]["values"][0][0].getBiggestInt
     proc setState(run, state: string) = discard c.execute(%*[["UPDATE runs SET state = ? WHERE id = ?", state, run]])
@@ -56,13 +61,13 @@ suite "PIP-014 locks of jobs":
       discard c.acquire(a, defaultProfile, l, "lock#0", l, now())
       check not c.acquire(b, defaultProfile, l, "lock#0", l, now())
       check not c.acquire(d, defaultProfile, l, "lock#0", l, now())
-      c.release(a, defaultProfile, l, now())
+      c.release(a, defaultProfile, l, unl(), now())
       check c.holderOf(defaultProfile, l) == b and waiters(l) == 1
       check rowsOf(b) == @["lock#0:lock:" & l] and rowsOf(d).len == 0
-      c.release(b, defaultProfile, l, now())
+      c.release(b, defaultProfile, l, unl(), now())
       check c.holderOf(defaultProfile, l) == d and waiters(l) == 0
       check rowsOf(d) == @["lock#0:lock:" & l]
-      c.release(d, defaultProfile, l, now())
+      c.release(d, defaultProfile, l, unl(), now())
       check c.holderOf(defaultProfile, l) == ""
     test "the list keeps the order of coming for many waiters":
       let l = lockName()
@@ -75,7 +80,7 @@ suite "PIP-014 locks of jobs":
         check not c.acquire(r, defaultProfile, l, "lock#0", l, now())
       var cur = holder
       for next in line:
-        c.release(cur, defaultProfile, l, now())
+        c.release(cur, defaultProfile, l, unl(), now())
         check c.holderOf(defaultProfile, l) == next
         cur = next
     test "a job in a job of the same run does not wait for itself: it is held twice and let go twice":
@@ -85,17 +90,17 @@ suite "PIP-014 locks of jobs":
       check c.acquire(a, defaultProfile, l, "lock#0", l, now())
       check c.acquire(a, defaultProfile, l, "lock#1", l, now())
       check not c.acquire(b, defaultProfile, l, "lock#0", l, now())
-      c.release(a, defaultProfile, l, now())
+      c.release(a, defaultProfile, l, unl(), now())
       check c.holderOf(defaultProfile, l) == a and waiters(l) == 1        # one level is still held
-      c.release(a, defaultProfile, l, now())
+      c.release(a, defaultProfile, l, unl(), now())
       check c.holderOf(defaultProfile, l) == b
     test "the same call twice is one hold: the record exists already":
       let a = newRun()
       let l = lockName()
       check c.acquire(a, defaultProfile, l, "lock#0", l, now())
-      c.release(a, defaultProfile, l, now())
+      c.release(a, defaultProfile, l, unl(), now())
       check c.acquire(a, defaultProfile, l, "lock#0", l, now())          # asked again (a replay that was cut): granted, no second record
-      check rowsOf(a) == @["lock#0:lock:" & l]
+      check rowsOf(a)[0] == "lock#0:lock:" & l and rowsOf(a).len == 2          # the record of the unlock, and no second one of the lock
     test "locks of other names and of other organisations are independent":
       let a = newRun()
       let b = newRun()
@@ -249,7 +254,7 @@ suite "PIP-014 locks of jobs":
       var names: seq[string]
       for e in c.lockView(defaultProfile): names.add e["name"].getStr
       check l1 in names and l2 in names
-      c.release(a, defaultProfile, l1, now())
+      c.release(a, defaultProfile, l1, unl(), now())
       names.setLen 0
       for e in c.lockView(defaultProfile): names.add e["name"].getStr
       check l1 notin names and l2 in names

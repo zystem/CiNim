@@ -1268,8 +1268,7 @@ proc handleCall*(c: var RqClient; co: Core; req: HostCall; master: string): Exec
         return ExecutorResponse(header: Header(protocol: 1), body: ExecutorResponseBody(
           kind: ExecutorResponseBodyKind.result, result: HostResult(seq: req.seq, suspended: true)))
     else:
-      c.release(req.run_id, lockProfile, name, nowL)
-      discard c.appendRow(req.run_id, req.key, unlockKind, name, "")
+      c.release(req.run_id, lockProfile, name, req.key, nowL)          # writes the record of the call too
     return ExecutorResponse(header: Header(protocol: 1), body: ExecutorResponseBody(
       kind: ExecutorResponseBodyKind.result, result: HostResult(seq: req.seq, suspended: false)))
   if req.kind == triggerKind:
