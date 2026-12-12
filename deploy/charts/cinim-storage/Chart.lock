@@ -1,6 +1,6 @@
 dependencies:
 - name: blobgate
   repository: oci://ghcr.io/zystem/charts
-  version: 0.17.1
-digest: sha256:a473ffb428580c6e4eb0ee8a3f00497d2b5fb0651ab19a75dcf3216dcaf80006
-generated: "2026-12-12T02:21:31.594741973+02:00"
+  version: 0.18.0
+digest: sha256:6cd2a6e7f6c875e132844f947299c69cf2592bf2df4f4f64ff08fb3cfeb55d8f
+generated: "2026-12-12T17:52:41.974239266+02:00"
