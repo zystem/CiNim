@@ -84,7 +84,7 @@ native=${CINIM_RQLITE_BIN:-}
 rqnodes=${CINIM_TEST_RQLITE_NODES:-2}
 pbase=${CINIM_TEST_PORT_BASE:-24600}
 # the image of the nodes in the Docker way, a version and its digest (Renovate moves both: renovate.json; the same version as RQLITE_VERSION of tools/image/Dockerfile.test, which the pipeline runs)
-rqimage=rqlite/rqlite:10.5.1@sha256:dd1b7904befd8ac499d2d5e65833435a42cf77cd2cb292cd9877ec48f42866db
+rqimage=rqlite/rqlite:10.9.1@sha256:44a5a30937f89f0ce2738b644bd1a2c813a57fc667e742f1b7f4b7ba554e62eb
 rqpids=()
 containers=()          # what this run started in Docker
 keepdb=${CINIM_TEST_KEEP_DB:-0}
