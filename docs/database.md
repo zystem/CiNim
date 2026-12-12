@@ -1,0 +1,480 @@
+# The database of CiNim (rqlite): design and plan
+
+*Explanation and reference, written as a design. Status: accepted by the owner on 2026-12-12, except the load target of a small cluster, which is postponed. **Nothing described here is built yet**; where the text says "now", it means the code of `main` on 2026-12-12. A schema of the old shape need not be kept: the owner decided that backward compatibility with today's schema is not needed. The document rests on `docs/specification.md` (decisions D-xx, requirements NFR, DAT, BKP, PIP, AUD) and on the sources of section 14.*
+
+Marks: **[code]** checked in the code; **[spec]** said so in the specification; **[external]** from an outside source; **[estimate]** a calculation, not a measurement; **[not checked]** has to be checked before it is relied on.
+
+## 1. What is decided already, and what the database rests on
+
+| Decision | What follows for the database |
+|:---|:---|
+| D-02: the state of a shard is in rqlite; capacity grows by sharding | one rqlite database for a shard; the key of sharding is the organisation |
+| The core is one replica, restarted with `Recreate` (owner, 2026-11-16) | one process of the core writes to rqlite. No coordination between cores is needed, but a second core that wakes up must be refused (section 6.7) |
+| D-23: the scheduler, the log collector and the log circuit are one process | all writes come from one process, so they can be grouped inside it |
+| D-27, DAT-001, D-75: logs are in VictoriaLogs, the database holds only the bookkeeping of streams; the state of a shim goes on a channel of its own | the content of logs is not in the database and never will be (the lesson of Woodpecker, section 13) |
+| D-29: the job controller keeps its memory in a local SQLite file (`pods`) | the controller does not write to rqlite, and that is right |
+| D-45, D-64: secrets are sealed with the key of the organisation, the master key is in hsmgate | a copy of the database does not show the secrets, but the master secret cannot be restored without it |
+| D-63, D-73: a script is read from git only, its text is kept with the run (PIP-001: an immutable bundle) | a store for bundles is needed (section 5.4) |
+| D-81: boundaries of the components; nobody imports `core` | only `core` (and `common/rqlite`) reaches the database; the UI goes through the API of the core |
+| D-111, D-96, D-97: webhooks, statuses of pull requests, export of the audit are queues inside the core | these are three outboxes; they should be one (section 5.7) |
+| D-116: blobgate is a project of its own | **Decided by the owner on 2026-12-12: blobgate has its own rqlite, CiNim has its own; the shared mode goes.** Today blobgate writes to the same Raft log and the same SQLite file as the core [code: `deploy/charts/cinim-storage/values.yaml`], and that changes (section 10). The tables of blobgate start with `storage_` (nine tables), its migrations are its own, and it has a backup of its whole database with sealing [code and documentation of blobgate, package `internal/backup`, page backup.md] |
+| NFR-012: a small installation (one shard, 8 vCPU / 10 GiB, one rqlite node) | **the main case (owner, 2026-12-11: 100 000 runs a day on small clusters are not likely).** The schema must be light and right on one node and on three, on the slow disks of virtual machines. **Tests always run on at least two rqlite nodes** (the owner's rule of 2026-12-09, confirmed 2026-12-11): one node in production is a special case with no forwarding and no election, and what is special in it is covered by a test of its own (section 11) |
+| NFR-006: a shard has 1 000 concurrent steps and 100 000 runs a day | a ceiling, not the aim. The way to it is a set of options that are switched on by measurement (section 3) |
+| NFR-007: RPO at most 5 min, RTO at most 30 min; BKP-005: `-auto-backup` and `-auto-restore` of rqlite | a backup is mandatory, and there is none now (section 9) |
+| NFR-010: migrations are backward compatible for at least one release | after the new base version of the schema, migrations go as expand and contract (section 7) |
+
+## 2. What there is now
+
+- **Schema.** 52 tables in `src/core/schema.nim`. `migrate` is only `CREATE ... IF NOT EXISTS`; there have been no migrations since 2026-11-10 (commit `a197333`), so a column added to a table that exists never reaches a live database.
+- **Client.** Of 261 calls of `query` in `src`, 260 read with `level=strong`, the default of `RqClient`. A strong read goes through the Raft log like a write [external: the rqlite documentation on read consistency].
+- **Retries.** `RqClient` has none. Every failure is an `RqError`, also when the write was applied.
+- **Journal of a run.** Every append reads the whole journal of the run again (`readRows` in `appendRow`): O(n²) reads for a run. The appends are serialised by one lock for the whole process.
+- **Deletion.** The history of runs is never deleted: there is no `DELETE` for `runs`, `run_journal`, `steps`, `jobs`, `log_streams`, `step_drains`, `run_approvals`.
+- **A retry of a step** overwrites the fields of the attempt in `steps` (`src/core/scheduler.nim`): the exit code, the reason, the diagnosis of the Pod. The history of attempts is left only in `log_streams`.
+- **No backup.** The rqlite subchart 2.0.0 installs rqlite 9.1.3.
+- **Dead parts.** The tables `leases` and `job_controllers`, the column `runs.bundle_id` and six columns of `execution_profiles` are used nowhere.
+
+## 3. Load: a small cluster by default, the ceiling by measurement
+
+**The aim of the project.** A small cluster (NFR-012): one shard, one or three rqlite nodes, the disks of virtual machines; from hundreds to a few thousand runs a day **[estimate; the number is the owner's decision, postponed on 2026-12-12]**. On such a cluster what matters is:
+- correctness: atomic operations, migrations, a backup;
+- little memory and disk;
+- a database that does not grow for ever (a year at 2 000 runs a day is 730 000 runs and about 15 million rows of steps [estimate]).
+
+The speed of writes is a reserve here, not the bottleneck. The calculation below is for the ceiling of NFR-006. It shows which optimisations are cheap and done at once (reads without `strong`), and which are switched on only when a measurement asks for them (section 12, stage 7).
+
+### 3.1 The ceiling of NFR-006: fewer writes to Raft
+
+**Measured** [spec, A.2]: one write to rqlite p50 / p95 = 21.8 / 82.7 ms; a claim of a step with 8 clients, 46 a second; 500 inserts one by one, 32 a second; a batch insert of 500 rows, 5 022 rows a second. After the leader was killed, writes were unavailable for 0.17 to 0.21 s; in our own tests of 2026-12-09 a new leader appeared after 1.5 to 3.6 s.
+
+**The aim** [spec, NFR-006]: 100 000 runs a day, that is 1.2 runs a second on average, 12 a second at ten times the average.
+
+**Writes for one run now** [estimate, from the code, for a run of 20 steps]:
+- `createRun`: 1;
+- the claim and the lease of the run: 2 to 4;
+- the journal: about 2 host calls for a step, about 40 writes (and about 40 reads of the whole journal);
+- transitions of steps: about 5 for a step, 100;
+- the state of the shim: about 6 events for a step, 120;
+- the bookkeeping of logs: 2 for a step, 40;
+- audit, webhooks, the status of a pull request: about 5.
+
+That is about 300 writes and more than 300 strong reads for a run, and every strong read is a write to Raft too.
+
+**For a shard** [estimate]: 1.2 × 600 is about 700 Raft operations a second on average, about 7 000 at the peak. The measured speed is tens of writes a second for a client and hundreds with parallel clients (Raft batches parallel writes). **NFR-006 cannot be reached with this schema** [estimate; the figure has to be measured under load: stage 7 of the plan].
+
+What follows, by price:
+- **At once, because it is cheap and useful on any cluster:**
+  1. drop the strong reads (about half of the Raft operations);
+  2. one logical operation is one request to rqlite (needed for correctness too);
+  3. terms of keeping the history, and a mandatory archive of finished runs in blobgate after 7 days (section 5.5).
+- **By measurement** (stage 7), that is only if a small cluster is out of room:
+  4. the volatile state of the shim in the memory of the core;
+  5. a separate hot queue of steps;
+  6. grouping of the writes of a thread into batches.
+
+## 4. Principles
+
+1. **Every history has a term, and rqlite holds only what is needed now.** Logs are in VictoriaLogs (as now). The journal and the steps of a finished run go to the object store (blobgate) as an archive after 7 days, and only the result of the run stays in rqlite (section 5.5). Terms from the first day come from GitLab (CI data decay), the archive of history from Temporal [external].
+2. **One logical operation is one request.** The conditions of a decision are written inside the SQL (`INSERT ... SELECT ... WHERE`, `UPDATE ... WHERE version = ?`). rqlite has no interactive transactions, so "read, decide in Nim, write" is allowed only with a compare-and-swap on a version.
+3. **Every operation that changes something is idempotent by a key.** The key is natural (the key of a call in the journal, `(run, step, attempt)`) or given by the core (the id of a run). A repeat becomes an empty operation, and what came of a lost answer is found by reading by the key. It is the same idea as the idempotency keys of Stripe [external].
+4. **The read is chosen by its meaning.**
+   - `linearizable` for decisions: a claim, a check of rights, a check of the state before a write.
+   - `weak` (the default of rqlite) for the API and the UI.
+   - `strong` is not used: the rqlite documentation names it a mode for tests [external].
+5. **What is volatile does not go to Raft when it measurably hurts.** The heartbeat of a shim is not written itself now: the state is written only on a new event [code: `src/core/shimrecord.nim`]. But every heartbeat causes a strong read, and after the move to `linearizable` that is no longer a write. Later, by measurement: the heartbeat of a shim, "seen at", the caches of plans and the sessions of conductors live in the memory of the core (one replica) and are restored after a restart from events. Only meaningful transitions are written. Kubernetes moved the heartbeat of nodes to a small Lease object, which halved the size of etcd on clusters of 5 000 nodes [external].
+6. **Hot apart from cold (by measurement).** The table that is polled for claims is small and holds only rows that are ready. Rows with big JSON do not go into it. It is the way of Solid Queue (`ready_executions` apart from `jobs`) [external].
+7. **Every row of an organisation has a `tenant_id`.** The deletion of an organisation, its move to another shard (SHD-003) and an export are one condition. Notion and GitLab divide data by workspace and namespace this way [external].
+8. **Every table has a recorded owner, a class of keeping and a term.** A test checks that each table has a row in this document: the owner (the module), the class (configuration, live state, history, TTL), the term of deletion.
+9. **Deterministic SQL.** Time, random values and ids are given by the core. `datetime('now')` and `random()` are forbidden in queries (rqlite 10.9 fixes the time itself, but the code does not rely on it) [external].
+10. **Strict types.** Tables are `STRICT` (SQLite 3.37 and later), time is an `INTEGER` in milliseconds UTC, booleans are `INTEGER` 0 or 1, JSON is `TEXT` with a check of `json_valid` where it is cheap [external: the SQLite documentation].
+11. **The core does not know the database of blobgate, and blobgate does not know the database of the core.** Each has a rqlite cluster of its own (section 10). The core reaches blobgate only through its API (D-81, D-116: `src/core/storageclient.nim`), and no table `storage_*` lives in the database of the core. A test of the repository checks that `src/` has no SQL with a table `storage_`.
+
+## 5. The model of data (schema v1, new)
+
+The tables are given by class. The main columns are named; the full DDL is written at stage 2 of the plan.
+
+### 5.1 Configuration of the shard and of the organisations (cold, small, kept without a term)
+
+- `organizations(id, slug, name, state, network_egress, network_ingress, disabled_at, created_at)`. The columns `settings` and `plan` and the separate `tenant_id` go: `tenant_id = id`.
+- `groups(id, tenant_id, parent_id, slug, path, depth, repository, created_at)` and `group_policy(group_id, protected_refs, allowed_profiles, required_approvals, allowed_callers, status_target, default_ref, allowed_registries, max_step_timeout, cache_quota_bytes, cache_retention_days)`. The policy is apart from the tree, and `group_settings` is merged into it.
+- `variables(tenant_id, scope_kind, scope_id, name, value, updated_at)`: one table in place of `shard_variables`, `org_variables` and `group_variables`. For the shard, `tenant_id = ''` and `scope_kind = 'shard'`.
+- `secrets(tenant_id, group_id, name, version, value_enc, protected, updated_at)`, `org_keys`, `vault_meta`: the same in meaning.
+- `registries`, `deploy_profiles`, `org_storage`, `triggers`, `webhooks`, `audit_sinks`: the same in meaning.
+- `org_retention`: the terms of an organisation (section 5.5).
+- `execution_profiles`: only the columns that are read. `cluster_id`, `node_selector`, `runtime_class`, `storage_class`, `network_class` and `trust_level` go until there is code for them.
+- Access: `users`, `roles`, `role_permissions`, `role_bindings`, `api_tokens`, `teams`, `team_members`, `ldap_servers`, `ldap_group_map`, `oidc_providers`, `oidc_group_map`, `user_mfa`, `webauthn_credentials`, `vcs_identities`, `controller_credentials`.
+
+### 5.2 The short-lived state of a login: in the memory of the core (decided by the owner, 2026-12-11)
+
+`oidc_pending`, `webauthn_challenges` and `login_tickets` leave rqlite and live in the memory of the core, which is one replica. A restart of the core breaks only a login that is not finished, and the person logs in again. Every login costs three writes to Raft less.
+
+**What does not change** [code]:
+- The session of the UI is a token in `api_tokens` (`src/ui/app.nim`, a cookie with the token). It stays in rqlite and survives a restart.
+- The limits on logins by name and by address are counted today from `audit_log` (`src/core/audit.nim`). With the chain of the audit (section 5.8) the counters move to the memory of the core, like the tickets.
+- The ticket of the second step: 300 s and 5 tries (`src/core/mfa.nim`). A new ticket is given only after a right password, so a reset of the counter at a restart does not help guessing.
+- The limit on the number of OIDC logins that are not finished (`maxPending`) is counted in memory as it was counted in the table.
+
+**How.** One store for the process of the core: a table under one `Lock` with a limit of size and a term of life, cleaned once a minute. It holds only values without `ref`: the hash of a ticket or of a challenge is an array of 32 bytes, the name of a user and the `verifier` and `nonce` of OIDC are strings of a fixed length. That is how the project avoids the crashes of a `ref` or a string that passes between threads (`CLAUDE.md`, "Things that cost time"). Tests: a restart of the core in the middle of a login (the login breaks and goes again), the end of the term, the limit of size, a run under ThreadSanitizer.
+
+### 5.3 The live state of runs (hot)
+
+- **`runs`**: the immutable facts of a run and its result:
+  - `id`, `tenant_id`, `group_id`, `trigger_id`, `parent_run_id`, `parent_key`, `actor_id`;
+  - `bundle_digest`, `source_repository`, `source_commit`, `source_path`, `source_ref`, `source_base`, `params`, `api_version`, `trusted`;
+  - `approval_required`, `approval_deadline`;
+  - `state`, `fail_code`, `fail_message`, `created_at`, `finished_at`, `version`;
+  - the totals of steps: `steps_total`, `steps_failed` (the list of runs in the UI does not read the archive);
+  - the archive (section 5.5): `archived_at`, `archive_store`, `archive_key`, `archive_sha256`.
+- **`run_live(run_id PK, tenant_id, profile_id, lease_owner, lease_attempt, lease_until, dirty, journal_seq, journal_tip, script_pending, status_sent)`.** A row exists only for a run that has not ended, and it is deleted in the same transaction that moves `runs.state` to a final state. The claim and the lease of a run touch only this row.
+- **`run_journal(run_id, seq, call_key, kind, payload, result, hash, created_at)`**, `UNIQUE(run_id, call_key)`. A record is written as one batch with a compare-and-swap (section 6.2), without reading the whole journal.
+- **`jobs(id, tenant_id, run_id, key, attempt, state, profile_id, version)`.**
+- **`steps(id, tenant_id, run_id, job_id, ordinal, profile, image, command, opts, state, attempt, priority, not_before, created_at, finished_at, version)`.** The description of a step and its current state, without the fields of an attempt.
+- **`step_attempts(run_id, ordinal, attempt, controller_id, pod_name, started_at, finished_at, exit_code, termination, pod_reason, pod_message, pod_diag, shim_last_event, shim_last_phase, log_index, line_count)`.** Every attempt is kept: a retry overwrites them now. The table replaces `log_streams` and the fields of an attempt in `steps`.
+- **`step_queue(step_id PK, profile_id, priority, not_before)`, an option by measurement.** Only the steps that are ready to be claimed. Until it exists a claim works as now, by the index `steps (state, profile_id, priority)`. A claim is one batch: `DELETE FROM step_queue WHERE step_id = ?` and `UPDATE steps SET state = 'STARTING', version = version + 1 WHERE id = ? AND state = 'PENDING'`, and the result is read from `rows_affected`.
+- `step_drains`, `run_locks`, `lock_waiters`, `run_approvals`, `run_holds`, `scope_holds`: the same in meaning, with a `tenant_id`; the atomic operations are in section 6.
+
+The state of the shim (an option by measurement): `shim_json` and `shim_seen_at` are no longer written to Raft with each event. The core keeps it in memory and writes meaningful transitions to `step_attempts`: the start, the first output, the end, the loss. After a restart the core learns the current state from the next heartbeat of the shim (every 5 s [code: `src/shim/logclient.nim`]).
+
+### 5.4 The bundle (PIP-001)
+
+`bundles(digest PK, source, module_digests, runtime_version, api_version, size, created_at)`, where `digest` is the SHA-256 of the canonical form.
+- `createRun` writes one batch: `INSERT OR IGNORE INTO bundles`, `INSERT INTO runs`, `INSERT INTO run_live`. Runs of the same script share one row of bundle.
+- A script that is read later (`script_pending`, `ci.trigger`) gets its bundle when the script is read: `UPDATE runs SET bundle_digest = ? WHERE id = ? AND bundle_digest = ''`. The journal row `seq = -1` goes away, and the entry in `docs/compat.md` is closed.
+- A bundle that no live or kept run refers to is deleted by a garbage collector.
+
+**Size** [code and measurement, 2026-12-12]:
+- The biggest real script in the repository is `.ci/pipeline.lua` of CiNim itself, 37 025 bytes (36 KiB). The others are a few KiB. `src/executor/bootstrap.lua` (104 KB) and `lua/stdlib/cicd.d.lua` (16 KB) belong to the platform and are not in a bundle.
+- The limits in the code: a script from git is at most 1 MiB (`src/common/scriptsource.nim`), a script of a trigger is at most 256 KiB (`src/core/triggers.nim`).
+- The digests of modules and plugins (64 characters each) and two versions are added to the text: hundreds of bytes.
+- **Now** the script is copied into every run (the journal row `seq = -1`): at 2 000 runs a day and a script of 37 KiB that is 74 MB a day, about 0.5 GB in 7 days before the archive. The estimate of size in section 5.5 does not include these 0.5 GB; they come on top.
+- **With a bundle by digest** the script is kept once for each change of its content, not for each run or commit: the digest is computed from the script and the modules, and the commit stays in `runs.source_commit`. The script of CiNim changes a few times a day, which is a few MB a month.
+- A bundle lives while at least one row of `runs` refers to it (up to 90 days); then the collector deletes it. The archive of a run is self-contained: the text of the script is put into the object, so the run can be shown without the table.
+
+**Decided by the owner on 2026-12-12: the bundle is in rqlite**, not in blobgate. It is small and deduplicated, `createRun` should not depend on the store being available, and a blob would be needed only for scripts of megabytes.
+
+### 5.5 History: a mandatory archive after 7 days (decided by the owner, 2026-12-11)
+
+**The rule.** 7 days after a run has ended (`archive_after_days`, 7 by default) its journal, its `steps` and its `step_attempts` are written as one compressed object into the store of the organisation: blobgate, the purpose `history` in `org_storage`. Then the rows are deleted from rqlite, and `runs.archived_at` is filled. The UI and the API read the archive when `archived_at` is filled. In rqlite there stays only the row of `runs` with the result, the totals of steps and the reference to the archive. Temporal archives history the same way [external].
+
+**The order of the export.** Each step can be repeated, and a break at any point loses nothing:
+1. The core reads the rows of the run (`linearizable`) and writes the object `history/<run_id>.jsonl.gz` into the store of the organisation. The object holds the version of the format, the journal with its hashes, the steps and the attempts.
+2. The core checks the object: it reads the size and the SHA-256 back from the store.
+3. One batch: `UPDATE runs SET archived_at = ?, archive_key = ?, archive_sha256 = ?, archive_store = ? WHERE id = ? AND archived_at = 0`.
+4. The rows of `run_journal`, `steps`, `step_attempts` and `jobs` of a run with `archived_at` filled are deleted in batches of 500 rows. If the process breaks, the next pass finishes.
+
+If the object is not written (the store is not available, the organisation has no store), the rows stay, the run is tried again at the next pass, and the core gives a metric and an alert "runs not exported more than 1 day after their term".
+
+**Reading the archive.** The UI and the API take the object, check its SHA-256 and the chain of hashes of the journal against `runs.journal_tip`. An object that does not agree with the database is shown as damaged, not as the truth. This is a check of integrity that the rows in rqlite do not have now.
+
+**What this changes.**
+- **A retry of a run** (`:retry`, PIP-015). Steps can be retried only while their rows are in rqlite, that is for 7 days. A retry after the archive is a new run that refers to the old one (the open item 12 of `CLAUDE.md`: "a new run that refers to the old one").
+- **Legal hold** (DAT-006). A run under a hold is exported in the same way, but its archive is not deleted while the hold stands.
+- **The deletion of an organisation** deletes its archives with the other objects of the store.
+
+**Terms (decided by the owner, 2026-12-11 and 2026-12-12).**
+- `archive_after_days`: 7, the days after the end of a run when it is exported.
+- `run_retention_days`: 90, how long the row of `runs` and its archive live.
+- The values of the shard are settings of the core (`CINIM_ARCHIVE_AFTER_DAYS`, `CINIM_RUN_RETENTION_DAYS`) and are the upper limit.
+- **An organisation may shorten** both terms, never lengthen them:
+  - it is kept in `org_retention(tenant_id PK, archive_after_days, run_retention_days, updated_by, updated_at)`, 0 meaning the value of the shard;
+  - a value above the value of the shard is refused with 400;
+  - `archive_after_days` cannot be more than `run_retention_days`.
+- **The change is a right of the organisation**, `retention.write`. It is written to the audit with the old and the new value; the route goes into `needOf` (`src/core/permissions.nim`).
+- **A shorter term acts on the old runs too.** The next pass deletes all that is now older than the new term, and this cannot be undone. So the API says how many runs and archives will be deleted, and the UI asks to confirm.
+- A run under a legal hold is not deleted whatever the term.
+
+**Size at 2 000 runs a day** [estimate; about 0.5 KB a row, 20 steps and 40 journal records for a run]:
+- in rqlite for 7 days: 14 000 runs, about 280 000 rows of steps and about 560 000 rows of the journal, together about 0.5 GB;
+- the rows of `runs` for 90 days: about 90 MB;
+- the database of the shard: less than 1 GB.
+
+At the ceiling of NFR-006 the same rule gives about 25 GB for 7 days [estimate]. There a term shorter than 7 days, or a measurement of its own, is needed.
+
+### 5.6 Artifacts, caches, legal hold, logs under a hold
+
+`artifacts`, `caches`, `held_logs`: the same in meaning, with a `tenant_id` and the terms that exist already (DAT-006, `artifactsweep`).
+
+### 5.7 One outbox
+
+`outbox(id, tenant_id, topic, key, payload, created_at, next_at, attempts, sent_at, last_error)`, `UNIQUE(topic, key)`.
+- The topics: `webhook`, `pr_status`, `audit_export`, and later `sse`.
+- The event is written **in the same transaction** as the transition of state, and is not found by a look at the table `runs`, as `syncWebhooks` does now [code: the head of `src/core/webhooks.nim`].
+- The sender takes the rows by `(sent_at = 0, next_at)`. Rows that were sent are deleted after 7 days.
+
+It is the transactional outbox with polling [external: microservices.io]. Delivery is "at least once": the receiver tells a repeat by `X-CiNim-Delivery`.
+
+The change data capture of rqlite 9 and later [external] can hand the changes of tables to a webhook from the leader. It is not advised as the main path: the event is born in the application, not in a row of a table, and CiNim would depend on a feature of rqlite. It is worth a note for a future stream in the UI.
+
+### 5.8 The audit with a chain of hashes (decided by the owner, 2026-12-12)
+
+The chain is needed. The requirements are in the specification already (AUD-001 to AUD-006); here they are brought to the database.
+
+**Tables.**
+- `audit_events(seq PK, at, tenant_id, actor, action, resource, before, after, ip, prev_hash, hash)`. `hash` is the SHA-256 of `prev_hash`, `seq` and the canonical JSON of the other fields, as for the journal of a run (AUD-002, SEC-008). The values of secrets do not go into a record (SEC-005).
+- `audit_anchors(chain, from_seq, to_seq, head_hash, at, exported_at)`: an anchor every 1 000 events or 10 s (AUD-003). A copy of the anchor goes to a store with object lock, when one is set up (WORM).
+- This table replaces `audit_log`. The present `audit_log` also counts wrong passwords for the limit on logins [code: `src/core/audit.nim`]; a chain with one writer and a hash for each record does not suit that (every failed login would pass through the lock of the chain). So **the counters of the limit on logins move to the memory of the core**, as the state of a login (section 5.2): the core is one replica, a restart resets the counters, as it resets the tickets of the second step. The event "login refused" is still written to the audit, but as an event, not as a counter. **Confirmed by the owner on 2026-12-12.**
+
+**Writing.**
+- One writer: the core (one replica) keeps `seq` and `head` in memory and gives them under a lock (AUD-003). Protection from a second core: `seq` is the primary key, and `core_epoch` is in the condition of the batch (section 6.7).
+- Events are collected in a queue and written as one batch every 20 to 50 ms, so the price of one write to Raft is shared by the whole batch.
+- At the start the core reads the last record and compares its `hash` and `seq` with the last anchor. A difference is the alert `audit_chain_broken`, and writing does not begin (AUD-005).
+- **An audit that is not available (decided by the owner, 2026-12-12).**
+  - **The mode `rqlite`:** no rule of its own is needed. If the database is not available, an operation that changes something cannot be written itself, and the refusal comes by itself. A rule `deny` adds nothing here.
+  - **An external audit** (`audit_store = victorialogs`, AUD-005): operations that change something (rights, roles, secrets, approvals, deletions) are refused with the code `audit_unavailable` while the audit circuit is not available (`audit.on_unavailable = deny`, the default). Reads, steps and the creation of runs go on. Whether the event is written before or after the operation is a detail of stage 3; for now the second, as today, with a check that the circuit is available before the operation.
+  - **What stays not atomic.** The change and its audit event are written by two requests, as today: if the core breaks between them, the event is lost. The only way to close this is to write the event in one batch with the change, but there are about a hundred calls that write an audit record in the core (by `grep` of `.record(`), and every function that changes something would have to be changed. It is not in schema v1; if it is needed for the mode `rqlite`, it is done later, one function at a time, with no change of the tables.
+
+**Term and check.**
+- Keeping: 90 days in rqlite (the same as today). Events older than the term are deleted in batches, but only when an anchor covers them and the anchor is exported (WORM or SIEM, D-97). The check of the chain begins with the anchor before the oldest record that is kept, so deleting the tail does not break it.
+- Check: every `verify_interval` the chain between anchors is computed again and compared with the anchors; a gap in `seq` or another hash raises `audit_chain_broken` and is shown on the Audit screen (`GET /api/v1/audit-chain`).
+- The export to syslog and HTTP (D-97, `src/core/auditexport.nim`) reads events by `seq`: the cursor `audit_sinks.cursor` is built so already.
+
+**Volume** [estimate]: events are logins, changes of rights, secrets and settings, approvals; on a small installation tens to hundreds a day; at 0.5 KB and 90 days that is a few MB. The load on Raft is negligible.
+
+**The mode `audit_store = victorialogs`** (AUD-001, for big installations) stays as in the specification: only the anchors are in rqlite. This document describes the mode `rqlite`, the default.
+
+### 5.9 What is deleted from the schema
+
+`leases`, `job_controllers`, `log_streams` (it becomes `step_attempts`), `group_settings` (into `group_policy`), the three tables of variables (into `variables`), `runs.bundle_id`, the unused columns of `execution_profiles`, `organizations.settings`, `organizations.plan`. From section 8.2 of the specification, the tables that do not exist are removed or given a term: `environments`, `deployments`, `credentials`, `log_nodes`, `run_storage`, `backups`, `backup_policies` (rqlite makes the backup itself, section 9).
+
+## 6. Writes: how each becomes one request
+
+### 6.1 Creating a run
+
+One batch: `INSERT OR IGNORE INTO bundles`, `INSERT INTO runs`, `INSERT INTO run_live`, `INSERT INTO outbox` (`run.created`). The core gives the id of the run before the request. If the answer is lost, the core reads `runs` by this id (`linearizable`).
+
+### 6.2 Writing the journal
+
+The core keeps `journal_seq` and `journal_tip` of every live run in memory: it is the one writing process. A record is one batch:
+- `INSERT INTO run_journal (run_id, seq, call_key, ..., hash) VALUES (?, ?, ?, ..., ?)`;
+- `UPDATE run_live SET journal_seq = ?, journal_tip = ? WHERE run_id = ? AND journal_seq = ?`;
+- the side effect of the call (`alongside`, as now).
+
+A repeated key of a call rolls the whole batch back. If the compare-and-swap does not pass (`rows_affected = 0` with no error), the core reads the tail again and repeats. The whole journal is read only by the check of the chain and when the journal is given to the executor at a lease.
+
+### 6.3 Claiming a step
+
+With the option `step_queue` (section 5.3) the table holds only the steps that are ready. Without it a claim is the same compare-and-swap on `steps.version` as now. The core picks candidates from memory or by a `weak` query and claims each with one batch and a check of `rows_affected`. There is one core, so a race is possible only between its threads, and the compare-and-swap on `version` settles it.
+
+### 6.4 The lease of a run by a conductor
+
+It works only with `run_live`: `UPDATE run_live SET lease_owner = ?, lease_attempt = lease_attempt + 1, lease_until = ? WHERE run_id = ? AND (lease_until < ? OR lease_owner = ?)`. Renewing a lease is the same compare-and-swap.
+
+### 6.5 Locks of jobs
+
+As built in `src/core/joblocks.nim` (pull request 9), with no change of the protocol of the journal.
+- **The depth of a hold** is the number of `lock` records minus the number of `unlock` records of this name in the journal of the run. It is written as that number (`UPDATE run_locks SET depth = <the number from the journal>`), so a repeat of a call, a lost answer or a request applied twice change nothing.
+- **The journal record** (`lock` or `unlock`) goes first; an error of rqlite counts as success when the record is in the journal already.
+- **Taking a free lock** has two steps: take the row of `run_locks` (`INSERT OR IGNORE`) and write `lock` to the journal. A claim that was cut short is healed by a repeat of the call (the row is there, the record is not), and the hand-over of the queue is finished by the pass `settle`.
+- The subquery on the journal goes by the prefix of the key `(run_id, ...)` and only for runs that take a lock.
+
+**What is not here, and why.** Another variant was considered and refused: change the depth by one in the same batch as the journal record, and take a lock with one batch with a condition in SQL. It does not suit taking a lock: the hash of a journal record is computed in Nim from its content, including the result, and the result ("taken" or "queued") would be decided inside the SQL, that is after the hash is already needed. It would need a change of the protocol of the journal and of the executor. For nested `lock` and `unlock` it would only make the SQL simpler.
+
+### 6.6 Approvals, recovery codes of MFA, the firing of a schedule
+
+- **An approval.** `INSERT OR IGNORE INTO run_approvals` and `UPDATE runs SET state = 'QUEUED' ... WHERE state = 'WAITING' AND (SELECT count(*) ... ) >= required` as one batch. "Already answered" is told from a lost answer by reading one's own row.
+- **A recovery code of MFA.** `UPDATE user_mfa_recovery SET used_at = ?, used_by_ticket = ? WHERE user = ? AND hash = ? AND used_at = 0` and the giving of the session `WHERE EXISTS (... used_by_ticket = ?)`. The codes move from `user_mfa.recovery` (a string of hashes) into a table with a row for each code.
+- **A schedule.** The claim of the minute and the creation of the run are one batch: `UPDATE triggers SET last_fired_at = ?, last_run_id = <new id> WHERE id = ? AND last_fired_at = ?`, then `INSERT INTO runs ... WHERE EXISTS (... last_run_id = <new id>)`. The mark is the id of the run. The script is read before this batch.
+
+### 6.7 One core is one writer: protection
+
+`core_epoch(id = 1, epoch, holder, started_at)`. At the start the core does `UPDATE core_epoch SET epoch = epoch + 1` and remembers the new value. Operations that must not be done twice (a claim, a lease, the transitions of a run) add to their batch the condition `AND (SELECT epoch FROM core_epoch) = ?`. A core that thinks it is alive after a new one has appeared (a pause of the process, a split of the network) gets `rows_affected = 0` and exits. This is a fencing token [external: the same idea as the Lease of Kubernetes].
+
+### 6.8 The client `RqClient`
+
+- **Levels.** `query(..., level)` has the level as a required argument. Separate functions `readForDecision` (`linearizable`) and `readForView` (`weak`) make the choice visible.
+- **Retries.** A read may be repeated always. A write is repeated only when it certainly was not applied: a refused connection or a 503 `leader not found` [code of rqlite 10.9.1: `http/service.go`]. The budget is about 10 s, which is enough for an election (1.5 to 3.6 s in our tests). A timeout and a break after the request was sent go to the caller as `RqAmbiguous`, and the caller finds out what came of it by the key of the operation.
+- **Grouping (an option by measurement).** Modules that write many small things (transitions of steps, `step_attempts`) put the operations into a buffer of the thread and send them as one batch every 20 to 50 ms. This is the advice of rqlite, "more statements in one request" [external]. The caller gets the answer after the batch is committed. The queued writes of rqlite are not used: they are acknowledged before the commit [external].
+- **Metrics.** The duration of a request, the number of statements in a batch, repeats by reason, ambiguous outcomes.
+
+## 7. Migrations
+
+- **Record.** `schema_migrations(version PK, name, checksum, applied_at)`. A migration is a numbered constant in a migrations module of the core (it does not exist yet); each is one batch with `?transaction`, together with a row in `schema_migrations`.
+- **Start.** The core migrates at its start (it is one), before it takes requests. A core that sees a newer version in the database does not start (`core: FATAL: schema N is newer than this build`).
+- **A step of a migration survives a repeat.** If the answer to a step is lost (any version of rqlite) or the step is applied twice (rqlite 10.0.0 to 10.6.6), the second time it must not fail. It happened to blobgate: the start of its program failed with `duplicate column name` because a node of rqlite applied an `ALTER TABLE` twice; blobgate 0.17.1 (2026-12-11) goes on when the column is there [release notes of blobgate 0.17.1]. Two rules follow:
+  - `ALTER TABLE ADD COLUMN` and `CREATE ...` are done only after a check against `sqlite_schema` or `pragma_table_info`, in the same batch as the row in `schema_migrations`, and the row of the version is written with `INSERT OR IGNORE`;
+  - the test of a migration applies each step twice in a row (the relay modes `rmTwice` and `rmLostAnswer` of `tests/support/rqrelay.nim`) and compares the schema with the reference.
+- **The base version.** v1 is the new schema of section 5. The old database is not migrated (backward compatibility is not needed); the move is in section 12.1.
+- **After v1** changes go as expand and contract (NFR-010): first a new column or table, and the code writes to both; one release later the old one is removed. A hard change of a table is the 12 steps of SQLite (`CREATE new`, `INSERT ... SELECT`, `DROP`, `ALTER ... RENAME`) inside one batch.
+- **Tests.**
+  - The schema of a fresh database equals the schema made by all the migrations from v1, by `sqlite_schema`.
+  - Every table is `STRICT`, has a `tenant_id` (except the tables of the shard), has its time in `INTEGER`, and has a row in this document.
+  - No migration is changed after it was released: the checksum is checked.
+
+Temporal does so: a base `schema.sql` and migrations by version [external]. The migrations of Woodpecker run by themselves and can be long on big tables of logs [external]. The tables here are bounded by terms, so this will not happen.
+
+## 8. rqlite and Raft: known problems and what is done
+
+| Problem | Source | What is done |
+|:---|:---|:---|
+| A strong read is a write to the Raft log | [external: rqlite documentation] | `linearizable` for decisions, `weak` for display (section 6.8) |
+| Linearizable reads are not reliable with read-only replicas (a fault of HashiCorp Raft) | [external: the rqlite 8.32 post] | no read-only replicas |
+| All writes go through one leader, writes do not scale out | [external: rqlite FAQ] | fewer operations (section 3), batches; growth is new shards (D-02) |
+| A snapshot blocks writes; the size of the database makes a snapshot and a restart longer | [external: performance guide; rqlite 8.0 and 9.0] | a small database (archive, terms, section 5.5); the flags `-raft-snap`, `-raft-snap-int`, `-raft-snap-wal-size`; a metric of the duration of a snapshot |
+| A write forwarded to the leader sent again by rqlite (applied twice) in 10.0.0 to 10.6.6 | rqlite/rqlite#3000 | rqlite 10.9.1 or later; the tests on the same version as production (one Renovate group) |
+| A lost answer after the write was applied, in any version | code of rqlite 10.9.1, `cluster/client.go` | a key of the operation and a read by the key (section 6) |
+| An election of 1.5 to 3.6 s when the leader is lost | our tests `trqleader` | repeat what certainly was not applied (section 6.8); hand over the leadership before a planned stop (section 9) |
+| Queued writes are acknowledged before the commit | [external: rqlite documentation] | not used |
+| Non-deterministic functions of SQL | [external: rqlite 10.9.0] | forbidden by principle 9, checked by a test of the repository |
+| Lack of memory can end rqlite | [external: performance guide] | a memory limit with room for a snapshot and a VACUUM (1 GiB now; to be checked on a database of 5 GB) |
+| blobgate shares the Raft log and the file of the database with the core | [code: the chart `cinim-storage`] | removed: separate rqlite clusters (section 10) |
+
+## 9. Operation
+
+- **Version.** The rqlite subchart is updated to install rqlite 10.9.1 or later (the upstream chart 2.0.0 has `appVersion: 10.8.1`, and our archive of `rqlite-2.0.0.tgz` gives 9.1.3). The image tag is pinned by digest.
+- **Backup** (BKP-005, NFR-007). A backup is needed exactly when the database of the shard is gone (all nodes lost; on a small installation the only node, NFR-012). So its copy must be readable without this database. The ways, seen from that side:
+  - **(a) `-auto-backup` of rqlite of CiNim into the S3 door of blobgate (the default).** blobgate gives an S3 interface whatever the backend of the store is (`BLOBGATE_S3_PORT`; the access key is the name of a tenant, the bucket is the name of a store, path-style addresses, parts of at most 8 MiB) [documentation of blobgate, page s3.md]. For rqlite it is a plain S3 with `endpoint` and `force_path_style`, and the backend behind the door can change without a change of the settings of the backup. blobgate keeps the list of its stores in its own database, not in the database of CiNim, so the loss of the database of CiNim does not hide the backup. While the database was shared this was impossible: the loss of the one database took the list of stores with it.
+  - **(b) `-auto-backup` of rqlite straight into the S3 of the backend** (a bucket of Garage from the chart `cinim-storage`). The metadata of Garage lives in Garage, not in rqlite, so restoring after a total loss works. Only the leader makes the backup, and only when something changed; an interval of 5 min gives the RPO of NFR-007 [spec, external]. The cost: the backup is tied to a backend and not to the door of blobgate.
+  - **Decided by the owner on 2026-12-12: the backup is configurable, and by default it goes to blobgate** (variant (a)). The settings in the chart `cinim-shard`:
+    - `rqlite.backup.target`: `blobgate` (the default), `s3` (any S3 by `endpoint`, `region`, `bucket`, `path`; this is variant (b) and an outside S3) or `gcs` [external: rqlite 10.7.0 can write to S3 and to Google Cloud Storage]. The value `off` is allowed only together with `rqlite.backup.acknowledgeNoBackup: true`: on one node (NFR-012) the backup is the only copy of the database and of the master secret.
+    - `rqlite.backup.interval`: 5 minutes by default (the RPO of NFR-007).
+    - The access keys come from a Secret; in the settings file of rqlite they are put in from the environment (`$NAME`) [external: the rqlite documentation on backup], and `values.yaml` does not hold them.
+    - rqlite has one target of backup at a time. It does not give two targets at once (for example blobgate and an outside S3); a second copy needs a mechanism of its own, which this document does not cover.
+    - **The dependency with the default value.** The backups of CiNim are kept in a service that blobgate answers for. They can be read while blobgate is alive and knows its store. The backup of the database of blobgate itself is a matter of its project.
+    - **What the chart does for the value `blobgate`:** `cinim-storage` registers the store `rqlite-state` and a tenant for the backup (the name of the tenant is the access key; the secret key is made from the secret of the tenant by the command `blobgate s3-key`, and a registering Job puts it into a Secret of the core of the shard). How to arrange this without secrets in the values is a task of stage 5.
+  - The `-auto-backup` of rqlite into S3 works with no known problems (the owner, 2026-12-12). This was not checked here. The check of restoring (below) reads the backup as a real restorer does, and works with any target.
+  - On one node (NFR-012) the backup is the only copy of the database and of the master secret: the RPO of NFR-007 (5 min) is kept there by the backup alone.
+  - **Check of restoring** (restore-drill), once a day: start a temporary rqlite from the last backup through the door of blobgate, run `PRAGMA integrity_check`, compare the number of rows of the key tables, record the result and a metric. If the door is not available the check fails with the reason "blobgate not available", not "backup damaged".
+  - Alert: no good backup for more than two intervals.
+  - The bucket for the backup of CiNim and its rights (a tenant of blobgate of its own, with access only to this bucket) are in the chart `cinim-storage`.
+- **A planned change of the leader.** Before a node is stopped (an upgrade, a drain) the leadership is handed over through `POST /leader` of rqlite (stepdown). A `preStop` in the StatefulSet is needed. The subchart does not take a lifecycle **[not checked for the new version of the chart]**. Otherwise a post-renderer or a Job before `helm upgrade`.
+- **VACUUM.** After a mass deletion (section 5.5) free pages stay in the file. A periodic `VACUUM` or `PRAGMA incremental_vacuum` is needed **[not checked: what rqlite 10.x does itself]**.
+- **Monitoring.**
+  - From `/status` and `/debug/vars` of rqlite: the leader, `commit_index`, the delay of applying, the duration and the time of the last snapshot, the size of the database, the errors `leader not found`.
+  - From the core: the metrics of section 6.8.
+  - rqlite 9.1.3 has no Prometheus endpoint [code: `deploy/charts/cinim-shard/values.yaml`]. For 10.x **[not checked]**; otherwise a collector from `/debug/vars` is needed.
+- **Resources.** A disk with a small delay of fsync (the main factor of write speed [external]); a CPU request of 1 (as now); memory by measurement on a database of 5 GB.
+
+## 10. Separate rqlite clusters: CiNim has its own, blobgate has its own (decided 2026-12-12)
+
+**The decision of the owner.** The shared mode goes: a shard of CiNim has one rqlite cluster, and blobgate has another.
+
+**What it gives.**
+- The writes of blobgate do not take the Raft log of the core, and elections, snapshots and a restore of one database do not stop the other.
+- The backup and the restore of each database are independent. This removes the circular dependency of section 9: the backup of CiNim can be written to the S3 door of blobgate, and the loss of the database of the core does not destroy the list of stores of blobgate.
+- The migrations of the two projects do not share a file.
+- One blobgate can serve several shards without depending on the database of one of them.
+
+**What it costs** [estimate]: three more Pods of rqlite (about 33 MiB of memory a node by the measurement of A.2, the CPU request 1 of the subchart default) and one more volume. For a small installation of NFR-012 (8 vCPU / 10 GiB, one rqlite node) the second rqlite is one more Pod with the smallest requests. The chart needs a mode "one rqlite node for each" for it.
+
+**What changes in the charts** (separate work after approval):
+- `cinim-storage` gets a rqlite subchart of its own (the same `rqlite` chart, with a `fullnameOverride`, for example `storage-rqlite`). `blobgate.rqliteUrl` points to it and not to `http://rqlite` of the shard. This field is set in `deploy/charts/cinim-storage/values.yaml` now.
+- Network policy: blobgate cannot reach the rqlite of the shard, and the core cannot reach the rqlite of blobgate. The core reaches blobgate by its port.
+- The version of rqlite and the pin of its image are the same for both (one Renovate group), so the tests run on one version.
+- The chart `cinim-shard` with `storage.url` pointing to an outside blobgate (several shards on one blobgate) goes on working.
+
+**What is needed for the move of the TESTING cluster.** Today the tables `storage_*` lie in the database of the shard with the tables of the core. The move is by steps, with a one-off tool:
+1. Start the new rqlite cluster of `cinim-storage`; blobgate still looks at the old one.
+2. Stop blobgate (`replicas: 0`). The store is not available, the uploads of shims wait and repeat; the downtime is minutes.
+3. Take the database of the shard (`GET /db/backup`), load it into the new cluster, keep only `storage_*` in the new one; compare the number of rows of each table `storage_*` in both clusters.
+4. Start blobgate with the new address, run `:check` of each store.
+5. Only then delete `storage_*` from the database of the shard. Before this step the way back is simple: return the old address.
+6. Switch on the backup of the new cluster (section 9).
+
+For the TESTING cluster (section 12.1) the two moves are done together: CiNim gets the new schema and a new rqlite cluster with the configuration carried over, and blobgate moves to its own cluster with this tool, so the objects in the stores stay known to blobgate.
+
+**[not checked]** Whether `/db/load` of rqlite 10.x takes a SQLite file into a cluster with another number of nodes; the version of blobgate must be the same through the move. The code of blobgate does not change; only its address does.
+
+## 11. Tests of the database
+
+- **Cluster.** All integration tests run on a cluster of 2 or more nodes behind `tools/test/rqproxy.nim` (as now), never on one node. The version of rqlite in the tests equals the version in production.
+- **What one node in production means, and how to test it without a test on one node.** One node has no forwarding and no election, but its restart means that writes are not available for the time of the restart. A test stops all the nodes of a two-node cluster for 30 s and starts them again under the load of the core. It checks that:
+  - a core that is running waits and does not fall;
+  - what was acknowledged is not lost;
+  - what was not acknowledged was applied whole or not applied;
+  - a core that starts while the database is not available ends with `core: FATAL`, as now.
+
+  This failure is wider than the failure of one node, and the test covers it.
+- **Killing the leader.** `tests/integration/trqleader.nim` is extended to all the operations of section 6. It checks that what was acknowledged is not lost and no write is applied twice.
+- **Tests with the relay** (`tests/support/rqrelay.nim`): for each operation of section 6, "a lost answer", "a refusal" and "a repeat by the caller".
+- **Schema:** section 7.
+- **Load** (stage 7): a profile of a small cluster and a step towards the ceiling of NFR-006, with the Raft operations a second, p95 of writes and reads, the size of the database and the duration of a snapshot measured, and the leader killed under load.
+- **Restoring:** the restore-drill (section 9) as a test of CI once a day.
+
+## 12. The plan
+
+The stages go in order, and each ends with green tests and this document brought up to date. No dates are set: the owner sets them.
+
+0. **Decisions of the owner** (section 15). Done, except the load target.
+1. **The base.**
+   - `RqClient`: levels of reading, a classification of failures, `RqAmbiguous`, a repeat of what certainly was not applied, a buffer of batches, metrics.
+   - The mechanism of migrations: `schema_migrations`, a check of the version at the start.
+   - A test of the repository that forbids `strong` and non-deterministic functions.
+2. **Schema v1:** the DDL of section 5 as migration 1; the reference of this document (a table, its owner, class and term); tests of the schema.
+3. **The write paths** by section 6, one module at a time: `createRun` and the bundle; the journal (compare-and-swap); `step_attempts`; the lease of a run (`run_live`); locks; approvals; MFA; the schedule; the outbox and the move of webhooks, statuses of pull requests and the export of the audit onto it; `core_epoch`.
+4. **Archive and terms of keeping:** the export of finished runs to blobgate after 7 days, reading the archive in the UI and the API with a check of the chain of hashes, deletion in batches, VACUUM, the terms of the shard and of the organisations, legal hold, an alert on runs that were not exported.
+5. **Operation and the split of rqlite:** a rqlite of its own for `cinim-storage` (section 10), rqlite 10.9.1 or later in the chart, the backup (blobgate by default, configurable), the check of restoring, handing over the leadership before a stop, monitoring.
+6. **The state of a login in memory** (section 5.2).
+7. **Load on a small cluster:** a profile like the work of the TESTING cluster, and a step towards the ceiling; the Raft operations, p95, the size of the database and the snapshot are measured. The decision whether the options are needed:
+   - `step_queue`;
+   - the state of the shim in memory;
+   - grouping into batches.
+8. **The options that stage 7 showed to be needed, and only those.**
+9. **The move of the TESTING cluster with the configuration carried over** (decided by the owner on 2026-12-12; section 12.1). The history of runs is not carried over.
+10. **Clean-up:** the old `src/core/schema.nim`, `docs/compat.md`, section 8.2 of the specification, `CLAUDE.md`.
+
+Already in `main`: the tests of clusters (`tools/test/rqproxy.nim`, `tests/support/rqcluster.nim`), the relay (`tests/support/rqrelay.nim`), the test that kills the leader (`tests/integration/trqleader.nim`), `createRun` as one transaction, the locks of section 6.5. At stage 3 there remain the claim of a schedule, `answerApproval` and the recovery codes of MFA, in the new form of section 6. The tests of clusters and the relay are the base of section 11.
+
+### 12.1 Carrying the configuration over on the TESTING cluster (decided 2026-12-12)
+
+The new schema v1 does not agree with the old one in the names of tables (`runs`, `steps` and others are in both), so the new shard gets **a new rqlite cluster** (new volumes), and the old database stays untouched until the check. The way back is to start the old release on the old database.
+
+**What is carried over** (the configuration and everything that cannot be made again): the organisations; the groups and their policy (`groups` and `group_settings` are merged into `groups` and `group_policy`); the variables of the three levels (into one table `variables`); the secrets of steps and the keys of organisations (`step_secrets`, `org_keys`) and `vault_meta` (the sealed master secret of the core; without it the core does not know the controllers and the conductors, and they have to be enrolled again); users, roles, the rights of roles, role bindings, teams and their members; the directories of LDAP and the maps of their groups, the providers of OIDC and their maps; the MFA and the security keys of users; the map of the logins of a git host (`vcs_identities`); API tokens; registries, deploy profiles, execution profiles; triggers; webhooks and the sinks of the audit; `org_storage`; holds on a scope (`scope_holds`); `controller_credentials`.
+
+**What is not carried over:** runs, journals, steps, attempts, jobs, approvals, locks and their queue, holds on runs (`run_holds`), logs (they are in VictoriaLogs), artifacts and caches (the rows; the objects stay in the store, but nothing refers to them), deliveries of webhooks, the audit (the old chain does not start again: the first record of the new chain carries the hash of the last old record, as when `audit_store` is changed in AUD-006), a login that is under way (OIDC, security keys, tickets), the old `leases` and `job_controllers`.
+
+**How.**
+1. Export: a subcommand of the core of the old release reads the old database and writes one JSON file with the version of the format, a section for each table. Secrets in the file stay sealed with the keys of the organisations, hashes of passwords and tokens stay hashes; the file is still secret (it can be read only with the same key service) and is kept as a secret.
+2. The new release starts with an empty database v1 and migration 1. A subcommand of the core of the new release reads the file and writes one batch for each table, checking the number of rows. The ids of organisations and groups are kept as they are, so the references (secrets, roles, triggers) stay right.
+3. The core starts; the controllers, the conductors and the Pods of the organisations are made again (D-62). The check: a login of the old users, the decryption of a secret, the start of a run, `:check` of a store.
+4. The old rqlite cluster lives until the owner says to delete it.
+
+**Not run.** Neither the export nor the import is written. The sizes and the content of the tables of the live TESTING cluster have not been looked at.
+
+## 13. What to learn from others and what to avoid
+
+**Taken over:**
+- **Temporal:** the live state apart from the immutable history; the archive of history in an object store; a base schema and migrations by version [external].
+- **GitLab (CI data decay, tables under 100 GB):** the tables of CI need terms from the first day, or they have to be partitioned later, at several billion rows. `ci_builds` grew to 1.5 TB and 31 indexes and was partitioned only in 2023 [external].
+- **Kubernetes (Lease for the heartbeat):** frequent signals of "alive" are not written into a big object and do not go through the common consensus [external]. Events in a store of their own (Gardener, a separate etcd for events) [external] are done here already by VictoriaLogs.
+- **Solid Queue:** a small hot table of tasks that are ready, apart from the records of tasks [external].
+- **Stripe and brandur:** a key of idempotency and "recovery points" for operations of several phases [external].
+- **Transactional outbox:** the event in the same transaction as the change [external].
+- **Notion and GitLab:** the key of the shard (the organisation) in every row; no queries across shards [external].
+- **rqlite:** batches, `linearizable`, a built-in backup and restore [external].
+
+**Avoided:**
+- **Logs and big objects in the database.** At Woodpecker logs are the main growth of the database, and there is no archive at all [external].
+- **Tables without terms** (GitLab).
+- **Polling a big table** in place of a queue or an outbox.
+- **Writing a heartbeat into the consensus** (Kubernetes before Lease).
+- **Strong reads** (rqlite).
+- **Queued writes for state** (rqlite).
+- **One database cluster for different systems.** blobgate and CiNim each get their own rqlite (section 10); the shared mode goes.
+- **A schema with no versions** (this project since 2026-11-10).
+- **Overwriting the history of attempts** (`steps` now).
+
+## 14. Sources
+
+- rqlite: [Read Consistency](https://rqlite.io/docs/api/read-consistency), [Linearizable reads in 8.32](https://philipotoole.com/faster-reads-same-guarantees-linearizable-consistency-in-rqlite-8-32/), [Performance guide](https://rqlite.io/docs/guides/performance/), [Queued Writes](https://rqlite.io/docs/api/queued-writes/), [Bulk Writes](https://rqlite.io/docs/api/bulk-api/), [Design](https://rqlite.io/docs/design), [rqlite 8.0: large datasets](https://philipotoole.com/rqlite-8-0-large-dataset-support-and-core-feature-upgrades/), [rqlite 9.0: disk usage](https://philipotoole.com/building-rqlite-9-0-cutting-disk-usage-by-half/), [Backup and Restore](https://rqlite.io/docs/guides/backup), [Automatic S3 backups](https://www.philipotoole.com/adding-automatic-s3-backups-to-rqlite/), [CDC](https://rqlite.io/docs/guides/cdc/), [rqlite 9.0 CDC](https://philipotoole.com/rqlite-9-0-real-time-change-data-capture-for-distributed-sqlite/), [FAQ](https://rqlite.io/docs/faq), [rqlite 10.0](https://philipotoole.com/rqlite-10-0-better-clustering-and-better-management/), [Releases](https://github.com/rqlite/rqlite/releases), [issue #3000](https://github.com/rqlite/rqlite/issues/3000), [Jepsen tests of rqlite (third party)](https://github.com/wildarch/jepsen.rqlite/blob/main/doc/blog.md), [Testing read consistency](https://philipotoole.com/testing-rqlite-read-consistency/).
+- SQLite: [STRICT tables](https://sqlite.org/stricttables.html), [WITHOUT ROWID](https://www.sqlite.org/withoutrowid.html).
+- GitLab: [Pipeline data partitioning](https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/ci_data_decay/pipeline_partitioning), [CI/CD data time decay](https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/ci_data_decay/), [Table size limits](https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/database_size_limits), [Sharding by top-level namespace](https://handbook.gitlab.com/handbook/engineering/data-engineering/database-excellence/database-frameworks/doc/root-namespace-sharding/).
+- Temporal: [Persistence](https://docs.temporal.io/temporal-service/persistence), [History service](https://github.com/temporalio/temporal/blob/v1.23.1/docs/history-service.md).
+- Kubernetes: [KEP-589 Efficient Node Heartbeat](https://www.kubernetes.dev/resources/keps/589/), [Leases](https://www.kubernetes.io/docs/concepts/architecture/leases/), [Gardener etcd](https://gardener.cloud/docs/gardener/concepts/etcd).
+- Queues and idempotency: [Introducing Solid Queue](https://dev.37signals.com/introducing-solid-queue/), [Solid Queue](https://github.com/rails/solid_queue), [Idempotency keys (brandur)](https://brandur.org/idempotency-keys), [Stripe: idempotency](https://stripe.com/blog/idempotency), [Polling publisher](https://microservices.io/patterns/data/polling-publisher.html).
+- Sharding: [Notion: Herding elephants](https://notion.com/blog/sharding-postgres-at-notion), [Buildkite: database migration](https://buildkite.com/docs/pipelines/announcements/database-migration), [Citus: schema sharding lessons](https://www.citusdata.com/blog/2016/12/18/schema-sharding-lessons/).
+- Woodpecker: [Database](https://woodpecker-ci.org/docs/administration/database), [3.18 and the migration of logs](https://linuxiac.com/woodpecker-ci-3-18-0-improves-pipeline-logs-and-security/).
+
+## 15. Decisions of the owner, and what is still open
+
+The owner decided on 2026-12-11 and 2026-12-12:
+
+0. **Open:** the load target of a small cluster is postponed (the figures of section 3 stay an estimate).
+1. The principles of section 4 are accepted.
+2. The bundle is in rqlite (section 5.4).
+3. The terms: the archive after 7 days, a run and its archive kept 90 days, an organisation may shorten both (section 5.5).
+4. The state of a login is in the memory of the core (section 5.2).
+5. The chain of hashes of the audit is needed (section 5.8); `audit_unavailable` only for an outside audit; the counters of the limit on logins move to the memory of the core.
+6. Locks stay as in `src/core/joblocks.nim`, with no change of the protocol (section 6.5).
+7. The backup is configurable and goes to blobgate by default (section 9). The backup of the database of blobgate is outside this document.
+8. The TESTING cluster moves with the configuration carried over (section 12.1).
+9. This document is `docs/database.md`, with a Russian mirror in `docs-tr`.
