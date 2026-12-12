@@ -27,9 +27,21 @@
       "managerFilePatterns": ["/^\\.ci\\/pipeline\\.lua$/"],
       "matchStrings": ["local [A-Z][A-Z0-9_]* = \"(?<depName>[a-z0-9][a-z0-9./_-]*):(?<currentValue>[^\"@\\s]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\""],
       "datasourceTemplate": "docker"
+    },
+    {
+      "description": "The image of the rqlite nodes of the tests in the Docker way (tools/test/run.sh: `rqimage=image:tag@digest`)",
+      "customType": "regex",
+      "managerFilePatterns": ["/^tools\\/test\\/run\\.sh$/"],
+      "matchStrings": ["rqimage=(?<depName>[a-z0-9][a-z0-9./_-]*):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
+    {
+      "description": "rqlite is one version in the tests: the processes of the pipeline (RQLITE_VERSION of tools/image/Dockerfile.test) and the containers of a workstation (tools/test/run.sh). One pull request for both.",
+      "matchDepNames": ["rqlite/rqlite"],
+      "groupName": "rqlite of the tests"
+    },
     {
       "description": "Nim is one version everywhere: the images of the platform, the image of the tests and the workstation must agree (CLAUDE.md; 2.2.6 wrote a wrong request line for HTTPS through a proxy). One pull request for all of them, never merged by the bot. Only patches of 2.4 are proposed: a new minor version is moved to by the owner (2.4.0, 2026-11-10).",
       "matchDatasources": ["docker"],

@@ -412,7 +412,7 @@ A **webhook trigger** with a repository (D-63) is the push: the git server calls
 
 1. mirrors the repository (a cache of the organisation) and finds the commit, the tag of the images and the hashes of the two images below,
 2. makes `cinim-deps:<hash>` (the libraries) and `cinim-test:<hash>` (`tools/image/Dockerfile.test`: those and `rqlited`) once, and finds them in the registry afterwards,
-3. side by side, the first failure stopping the other: the four images, and **the tests** (`TEST=true`): `tools/test/run.sh -j $TEST_JOBS` in a Pod of the test image (a build-profile Pod, so root of a user namespace: the nimble packages are in the home of root). The integration tests need a scratch rqlite each; with no Docker, or with `CINIM_RQLITE_BIN=<rqlited>`, `run.sh` starts its own `rqlited` processes (ports 24600+N, data in `/dev/shm`) and stops them at the end, so the Pod needs nothing but the image. The same works on a workstation without Docker,
+3. side by side, the first failure stopping the other: the four images, and **the tests** (`TEST=true`): `tools/test/run.sh -j $TEST_JOBS` in a Pod of the test image (a build-profile Pod, so root of a user namespace: the nimble packages are in the home of root). The integration tests need a scratch rqlite each; with no Docker, or with `CINIM_RQLITE_BIN=<rqlited>`, `run.sh` starts its own `rqlited` processes, a cluster of two nodes for every worker behind `tools/test/rqproxy.nim` (the address 24600+N, data in `/dev/shm`), and stops them at the end, so the Pod needs nothing but the image. The same works on a workstation without Docker,
 4. when `DEPLOY=true`: `helm upgrade --atomic --wait` of both charts at the new tag, a look at what runs, and a rollback of both releases if anything failed (above).
 
 ```bash
