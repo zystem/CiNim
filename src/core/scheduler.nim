@@ -99,15 +99,19 @@ proc createRun*(co: Core; script: string; tenantId = "t1"; profileId = ""; param
       initial = protoName(rsAborted)
       failCode = "no_approvers"
       failMessage = "the run needs " & $approval.required & " approval" & (if approval.required > 1: "s" else: "") & ", and " & (if could.len == 0: "nobody" else: "only " & $could.len) & " besides its author holds run.approve for this project"
-  discard c.execute(%*[["INSERT INTO runs (id, tenant_id, group_id, state, version, created_at, updated_at, profile_id, params, trigger_id, api_version, source_repository, source_commit, source_path, source_base, source_ref, trusted, actor_id, approval_required, approval_deadline, fail_code, fail_message, parent_run_id, parent_key, script_pending) " &
+  # NFR-001: the run and its script are one transaction: both are there or neither is (two calls left a run with no script when the leader of rqlite went away between them, found 2026-12-09
+  # by tests/integration/trqleader.nim: such a run is led with an empty script). `OR IGNORE`: the node of rqlite that forwards a call to the leader sends it again when it read no answer, so
+  # a call can be applied twice; the second time changes nothing, and the answer is the true one (the run is there). An answer that is lost after the call was applied is an error that
+  # leaves the whole run behind, never half of it.
+  discard c.execute(%*[["INSERT OR IGNORE INTO runs (id, tenant_id, group_id, state, version, created_at, updated_at, profile_id, params, trigger_id, api_version, source_repository, source_commit, source_path, source_base, source_ref, trusted, actor_id, approval_required, approval_deadline, fail_code, fail_message, parent_run_id, parent_key, script_pending) " &
     "VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", result, tenantId, groupId, initial, now, now,
     (if profileId.len > 0: profileId else: co.profileId), (if params.len > 0: toJson(params) else: ""),
     (if triggerId.len > 0: %triggerId else: newJNull()), currentApiVersion, source.repository, source.commit, source.path, base, source.refName, (if trusted: 1 else: 0), actor, approval.required, deadline, failCode, failMessage,
-    (if parentRunId.len > 0: %parentRunId else: newJNull()), parentKey, (if scriptPending: 1 else: 0)]])
+    (if parentRunId.len > 0: %parentRunId else: newJNull()), parentKey, (if scriptPending: 1 else: 0)],
   # the script itself has nowhere else to live yet (no pipeline_bundles/blob storage, spec 8.2): stash it
   # on the run's own journal as a seq-0 "script" marker the executor service's lease query reads back.
-  discard c.execute(%*[["INSERT INTO run_journal (run_id, seq, kind, fingerprint, payload, result, created_at) " &
-    "VALUES (?, -1, 'script', '', ?, '', ?)", result, script, now]])
+  ["INSERT OR IGNORE INTO run_journal (run_id, seq, kind, fingerprint, payload, result, created_at) " &
+    "VALUES (?, -1, 'script', '', ?, '', ?)", result, script, now]], transaction = true)
   kickProfile(if profileId.len > 0: profileId else: co.profileId)     # after the script: a conductor of the organisation takes it at once
 
 var maxUnfinishedRuns* = (try: parseInt(getEnv("CINIM_MAX_UNFINISHED_RUNS", "65000")) except ValueError: 65000)

@@ -174,6 +174,9 @@ if [ $need_db = 1 ]; then
   echo "rqlite: $jobs clusters of $rqnodes nodes ($([ -n "$native" ] && echo "rqlited processes" || echo "containers of $rqimage")), worker N at 127.0.0.1:$((pbase))+N (build/test-logs/rqproxy-N.log says which node was ready when)"
 fi
 export jobs asan san sandir pbase
+# for a test that starts a cluster of its own (tests/support/rqcluster.nim): the same image, the same rqlited, the proxy already built
+export CINIM_RQLITE_IMAGE=$rqimage CINIM_RQPROXY_BIN=$PWD/build/rqproxy
+[ -z "$native" ] || export CINIM_RQLITE_BIN=$native
 if [ $need_db = 1 ] && [ "${CINIM_TEST_DBPROBE:-0}" = 1 ]; then
   : > build/test-logs/dbprobe.txt
   probe() {
