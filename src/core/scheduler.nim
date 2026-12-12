@@ -100,8 +100,8 @@ proc createRun*(co: Core; script: string; tenantId = "t1"; profileId = ""; param
       failCode = "no_approvers"
       failMessage = "the run needs " & $approval.required & " approval" & (if approval.required > 1: "s" else: "") & ", and " & (if could.len == 0: "nobody" else: "only " & $could.len) & " besides its author holds run.approve for this project"
   # NFR-001: the run and its script are one transaction: both are there or neither is (two calls left a run with no script when the leader of rqlite went away between them, found 2026-12-09
-  # by tests/integration/trqleader.nim: such a run is led with an empty script). `OR IGNORE`: the node of rqlite that forwards a call to the leader sends it again when it read no answer, so
-  # a call can be applied twice; the second time changes nothing, and the answer is the true one (the run is there). An answer that is lost after the call was applied is an error that
+  # by tests/integration/trqleader.nim: such a run is led with an empty script). `OR IGNORE`: a call can be applied twice (rqlite 10.0.0 to 10.6.6 sent a forwarded call again by itself; fixed in
+  # 10.7.0) or be sent again by a caller after an error; the second time changes nothing, and the answer is the true one (the run is there). An answer that is lost after the call was applied is an error that
   # leaves the whole run behind, never half of it.
   discard c.execute(%*[["INSERT OR IGNORE INTO runs (id, tenant_id, group_id, state, version, created_at, updated_at, profile_id, params, trigger_id, api_version, source_repository, source_commit, source_path, source_base, source_ref, trusted, actor_id, approval_required, approval_deadline, fail_code, fail_message, parent_run_id, parent_key, script_pending) " &
     "VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", result, tenantId, groupId, initial, now, now,

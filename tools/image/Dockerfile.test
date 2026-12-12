@@ -44,9 +44,9 @@ RUN set -eu; W=$(mktemp -d); \
     cmake --build "$W/b" -j"$(nproc)" --target install >/dev/null; rm -rf "$W"; test -f /opt/nghttp2/lib/libnghttp2.a
 # rqlited for glibc: the release of the project (the one in its image is built for musl)
 # renovate: datasource=github-releases depName=rqlite/rqlite extractVersion=^v(?<version>.+)$
-ARG RQLITE_VERSION=10.5.1
+ARG RQLITE_VERSION=10.9.1
 # the SHA-256 of that tarball (GitHub shows it for the release asset): a new version needs a new sum, and a build that has the old one stops at the check
-ARG RQLITE_SHA256=f0ebf593b573595022947add67cd22e6cbb02c1d2a1ed8c7da45c94093a49b0d
+ARG RQLITE_SHA256=42dc158302ff99b09b3e9c411873ee0b52f73793372f9cbc8c646c901fa8d1ad
 RUN curl -fsSL -o /tmp/rqlite.tar.gz "https://github.com/rqlite/rqlite/releases/download/v${RQLITE_VERSION}/rqlite-v${RQLITE_VERSION}-linux-amd64.tar.gz" \
  && echo "${RQLITE_SHA256}  /tmp/rqlite.tar.gz" | sha256sum -c - \
  && tar xzf /tmp/rqlite.tar.gz -C /tmp && rm /tmp/rqlite.tar.gz \

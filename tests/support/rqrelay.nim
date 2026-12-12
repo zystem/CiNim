@@ -1,5 +1,6 @@
-## A relay between the core and rqlite that does to a call what a cluster of rqlite can do to one that is forwarded to a leader (NFR-001; the owner's rule of 2026-12-09). rqlite 10.5.1 sends a
-## forwarded command again by itself when it read no answer (`cluster.Client.retry`, `max(1, retries)`), so the caller can meet, in place of the plain answer:
+## A relay between the core and rqlite that does to a call what a cluster of rqlite can do to one that is forwarded to a leader (NFR-001; the owner's rule of 2026-12-09). rqlite 10.0.0 to 10.6.6
+## sent a forwarded command again by itself when it read no answer (`cluster.Client.retry`, `max(1, retries)`; fixed in 10.7.0, rqlite/rqlite#3000), and any version answers with an error for a call
+## that it applied when the answer is lost, so the caller can meet, in place of the plain answer (rmTwice is what the old versions did, and what a caller that sends a call again does):
 ## - rmTwice: the call was applied twice and the answer is the second one's (a write that cannot be applied again, such as an INSERT of a row that is there, is refused the second time);
 ## - rmLostAnswer: the call was applied and the answer was lost: the caller gets an error for a call that was done;
 ## - rmRefuse: the call was not applied and is refused ("leader not found"): the leader went away between this call and the one before it.

@@ -1,6 +1,6 @@
 ## The address of the rqlite cluster of one worker of tools/test/run.sh: what a Service of Kubernetes is in front of the shard's rqlite (7.2; the owner's rule of 2026-12-09, a cluster of
 ## at least two nodes in every test). A connection goes to the next node that is ready, in turn, so that the calls of a test reach a follower as often as the leader and go through the
-## forwarding to the leader (rqlite 10.5.1 sends a forwarded command again when it read no answer: a write can be applied twice, or answered with an error after it was applied).
+## forwarding to the leader (a command whose answer was lost is answered with an error although it may have been applied; rqlite 10.0.0 to 10.6.6 also sent it again by itself, so a write could be applied twice: fixed in 10.7.0, rqlite/rqlite#3000).
 ## A node is ready while `GET /readyz` answers 200 (asked every half second, as a readiness probe is); with no node ready a connection is closed at once, as a Service with no endpoint
 ## refuses it. A connection stays with the node it went to until one side closes it (rqlite's HTTP keeps it), as through a Service.
 ##

@@ -1,6 +1,6 @@
 ## NFR-001, D-02: the leader of rqlite is killed under the core's own writes, five times, and started again each time. The shard's rqlite is three nodes behind a Service (the chart cinim-shard),
-## so this is what the core meets when a node of it ends: an election, and rqlite's forwarding of a command to a leader that went away (rqlite 10.5.1 sends a forwarded command again when it read
-## no answer, so a write can be applied twice, or answered with an error after it was applied). The owner's rule of 2026-12-09: at least one test kills the leader under the program's own load.
+## so this is what the core meets when a node of it ends: an election, and rqlite's forwarding of a command to a leader that went away (a command whose answer was lost is answered with an error although it may have
+## been applied; rqlite 10.0.0 to 10.6.6 also sent it again by itself, so a write could be applied twice: fixed in 10.7.0, rqlite/rqlite#3000). The owner's rule of 2026-12-09: at least one test kills the leader under the program's own load.
 ##
 ## A cluster of the test's own (tests/support/rqcluster.nim: three nodes, so that two are left to elect a leader; the cluster of the worker is not touched) behind tools/test/rqproxy.nim. Eight
 ## threads do what the core does, each with its own client, over and over: make a run (`createRun`: the run and its script), append three records to its journal (`appendRow`), and take a lock of a

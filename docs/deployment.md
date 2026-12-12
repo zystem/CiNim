@@ -109,6 +109,8 @@ another one (the core must then be built with `-d:ssl`, see settings.md).
 `rqlite.enabled=false` and `logs.enabled=false` turn the subcharts off; `rqliteUrl`, `logs.victoriaLogsUrls` (in the order of vlagent's
 remoteWrite list) and `logs.vlagentUrl` then point at what you run. Production runs two independent VictoriaLogs nodes (DAT-010).
 
+**Which rqlite.** The chart's rqlite 2.0.0 runs rqlite 9.1.3. rqlite 10.0.0 to 10.6.6 must not be used: a node that forwarded a write to the leader sent it again by itself when it read no answer, so the write could be applied twice (fixed in 10.7.0, [rqlite/rqlite#3000](https://github.com/rqlite/rqlite/issues/3000)). 9.1.3 and 10.7.0 or later are fine. The tests run 10.9.1 (not run against a cluster of the shard: the 9.1.3 of the TESTING cluster was not looked at on 2026-12-10). With any version a write whose answer is lost is an error although it may have been applied.
+
 ## Monitoring
 
 `metrics.enabled=false` turns `/metrics` of the core off (and `metrics.enabled` of the router chart that of the router). With
