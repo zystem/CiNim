@@ -39,6 +39,7 @@ Transport between services: gRPC with mutual TLS (D-104; nimgrpc). HTTP layer: G
 - `docs/triggers.md` — launch parameters and triggers;
 - `docs/artifacts.md` — artifacts, the object store, the spool fallback;
 - `docs/storage-module.md` — the storage service (`cinim-storage`, blobgate): what the core relies on, the chart, the stores, the choice per organisation, the direct transfer from the shim, the room in the store;
+- `docs/database.md` — the design of the rqlite database (design, not built yet): the schema, the writes, the terms of keeping history, the backup, the plan;
 - `docs/ci-pitfalls.md` — known pitfalls of other CI systems and how this platform handles them;
 - `docs/state-machines.md` — state machines (generated: `nim c -r tools/gen_state_docs.nim`);
 - `docs/threat-model.md` — the threat model;
