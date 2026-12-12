@@ -91,7 +91,7 @@ What follows, by price:
 
 ## 5. The model of data (schema v1, new)
 
-The tables are given by class. The main columns are named; the full DDL is written at stage 2 of the plan.
+The tables are given by class. The main columns are named; the full DDL is `src/core/schemav1.nim` (stage 2, built), and section 5.10 lists every table with its owner, class and term.
 
 ### 5.1 Configuration of the shard and of the organisations (cold, small, kept without a term)
 
@@ -236,6 +236,72 @@ The chain is needed. The requirements are in the specification already (AUD-001 
 
 `leases`, `job_controllers`, `log_streams` (it becomes `step_attempts`), `group_settings` (into `group_policy`), the three tables of variables (into `variables`), `runs.bundle_id`, the unused columns of `execution_profiles`, `organizations.settings`, `organizations.plan`. From section 8.2 of the specification, the tables that do not exist are removed or given a term: `environments`, `deployments`, `credentials`, `log_nodes`, `run_storage`, `backups`, `backup_policies` (rqlite makes the backup itself, section 9).
 
+### 5.10 The tables of schema v1: owner, class and term
+
+A test (`tests/unit/tschemav1.nim`) fails when a table of `src/core/schemav1.nim` has no row here, or a row names a table that is not there. The owner is the module that writes the table (a module marked *stage N* does not exist yet). The class says how the table is kept: *configuration* and *access* with no term; *live* only while what it describes lives; *history* by the terms of 5.5; *content* by the terms that exist (DAT-006, `artifactsweep`); *hold* until it is released; *bundle*, *outbox* and *audit* as 5.4, 5.7 and 5.8 say. `schema_migrations` is made by `migrate` before any step and is not in this list.
+
+| Table | Owner | Class | Term |
+|:---|:---|:---|:---|
+| `api_tokens` | core/apiauth.nim | access | an expired or revoked token is deleted after 30 days (stage 4) |
+| `artifacts` | core/objectstore.nim, core/artifactsweep.nim | content | by the retention of the organisation (`artifact_retention_days`), and not under a hold |
+| `audit_anchors` | core/audit.nim | audit | 90 days, with the events they cover |
+| `audit_events` | core/audit.nim | audit | 90 days, and only what an exported anchor covers (5.8) |
+| `audit_sinks` | core/auditexport.nim | configuration | kept |
+| `bundles` | core/bundles.nim (stage 3) | bundle | deleted by a collector when no run refers to it |
+| `caches` | core/cachestore.nim | content | by the retention and the quota of the group, the organisation and the shard |
+| `controller_credentials` | core/schema.nim, core/orgprovision.nim | access | kept; deleted with its namespace |
+| `deploy_profiles` | core/deployprofiles.nim | configuration | kept |
+| `execution_profiles` | core/schema.nim, core/orgprovision.nim | configuration | kept |
+| `group_policy` | core/projectpolicy.nim, core/groups.nim, core/cachestore.nim | configuration | kept |
+| `groups` | core/groups.nim | configuration | kept |
+| `held_logs` | core/heldlogs.nim | hold | until the hold is released |
+| `jobs` | core/scheduler.nim | history | archived with the run, then deleted |
+| `ldap_group_map` | core/ldapauth.nim | access | kept |
+| `ldap_servers` | core/ldapauth.nim | access | kept |
+| `lock_waiters` | core/joblocks.nim | live | deleted when the waiter takes the lock or the run ends |
+| `oidc_group_map` | core/oidc.nim | access | kept |
+| `oidc_providers` | core/oidc.nim | access | kept |
+| `org_keys` | core/secretvault.nim | configuration | kept |
+| `org_retention` | core/retention (stage 4) | configuration | kept |
+| `org_storage` | core/objectstore.nim | configuration | kept |
+| `organizations` | core/schema.nim (organizations) | configuration | kept; deleted with the organisation (not built) |
+| `outbox` | core/outbox.nim (stage 3) | outbox | a sent event is deleted after 7 days |
+| `registries` | core/registries.nim | configuration | kept |
+| `role_bindings` | core/apiauth.nim, core/teams.nim, core/accesscode.nim | access | kept; a binding with `expires_at` is deleted by its term |
+| `role_permissions` | core/apiauth.nim | access | kept |
+| `roles` | core/apiauth.nim | access | kept |
+| `run_approvals` | core/approvals.nim | history | archived with the run, then deleted |
+| `run_holds` | core/holds.nim | hold | until the hold is released |
+| `run_journal` | core/journaldb.nim | history | archived 7 days after the end of the run, then deleted |
+| `run_live` | core/scheduler.nim | live | deleted in the batch that ends the run |
+| `run_locks` | core/joblocks.nim | live | deleted when the lock is released or the run ends |
+| `runs` | core/scheduler.nim, core/runlist.nim | history | the row is kept 90 days (`run_retention_days`); its journal, steps and attempts go to the archive after 7 days |
+| `scope_holds` | core/holds.nim | hold | until the hold is released |
+| `secrets` | core/stepsecrets.nim, core/secretvault.nim | configuration | kept |
+| `step_attempts` | core/scheduler.nim, core/shimrecord.nim | history | archived with the run, then deleted |
+| `step_drains` | core/drains.nim | live | deleted when the run's volume is released |
+| `steps` | core/scheduler.nim | history | archived with the run, then deleted |
+| `team_members` | core/teams.nim, core/ldapauth.nim | access | kept |
+| `teams` | core/teams.nim | access | kept |
+| `triggers` | core/triggers.nim | configuration | kept |
+| `user_mfa` | core/mfa.nim | access | kept |
+| `users` | core/apiauth.nim, core/ldapauth.nim | access | kept |
+| `variables` | core/orgvars.nim, core/groups.nim | configuration | kept |
+| `vault_meta` | core/secretvault.nim | configuration | kept |
+| `vcs_identities` | core/vcsapprove.nim | access | kept |
+| `webauthn_credentials` | core/mfa.nim | access | kept |
+| `webhooks` | core/webhooks.nim | configuration | kept |
+
+**What the DDL changed against the lists above, found while writing it** (each is a column or a rule that the old code reads, which sections 5.1 and 5.3 did not name):
+- `runs` keeps `profile_id` and `storage_released` (the polls of the controllers ask for runs that ended and whose volume is not released, after `run_live` is gone), `verified` (`ci.verified()`, D-112), `updated_at` and `journal_tip` (the tip of the chain when the run ended: what the archive is checked against, 5.5).
+- `run_journal` keeps `fingerprint` (the replay compares it) and has a `tenant_id`; its `UNIQUE (run_id, call_key)` is a partial index, `WHERE call_key != ''`, because some records have no key. The row `seq = -1` is gone.
+- `steps` keeps `type`, `wait_reason`, `claimed_at` and `retries`, which are read now. The fields of an attempt (`controller_id`, `pod_name`, `exit_code`, `termination`, `pod_*`, `started_at`) and the state of the shim are in `step_attempts`; the columns `shim_n`, `shim_json`, `shim_seen_at` and `shim_source` are not in v1, and stage 3 (the state of the shim in memory, 5.3) decides what `shimrecord.nim` does without them.
+- `audit_events` has `outcome` and `detail`, which the old `audit_log` had and the audit screens show.
+- A binding of a role, a token, a team member, an approval, a lock and every other row of an organisation has a `tenant_id`, for the deletion of an organisation and its move (principle 7); `role_bindings.tenant_id` and `api_tokens.tenant_id` are `''` for the shard's.
+- The tables of the shard itself have none: `organizations` (its `id` is the tenant), `users`, `roles`, `role_permissions`, `vault_meta`, `audit_sinks`, `user_mfa`, `webauthn_credentials`, `bundles` and `audit_anchors`; `tests/unit/tschemav1.nim` names them.
+- The flags are `INTEGER` with a `CHECK (x IN (0, 1))`; `json_valid` is checked on `bundles.module_digests` and `outbox.payload` only, where the content is surely JSON.
+- **The core does not run this schema yet.** The old tables have the same names as some of these with other columns, so the code cannot move table by table; the core moves when the write paths of section 6 are written (stage 3), and `migrate` is then given `migrationsV1` for a new database. Until then `core/schema.nim` runs the old schema and `core/schemav1.nim` is tested alone.
+
 ## 6. Writes: how each becomes one request
 
 ### 6.1 Creating a run
@@ -296,14 +362,14 @@ As built in `src/core/joblocks.nim` (pull request 9), with no change of the prot
 
 ## 7. Migrations
 
-- **Record.** `schema_migrations(version PK, name, checksum, applied_at)`. A migration is a numbered constant in a migrations module of the core (it does not exist yet); each is one batch with `?transaction`, together with a row in `schema_migrations`.
+- **Record.** `schema_migrations(version PK, name, checksum, applied_at)`. A migration is a numbered constant (`Migration` in `src/core/schema.nim`; the steps of schema v1 are in `src/core/schemav1.nim`); each is one batch with `?transaction`, together with a row in `schema_migrations`.
 - **Start.** The core migrates at its start (it is one), before it takes requests. A core that sees a newer version in the database does not start (`core: FATAL: schema N is newer than this build`).
 - **A step of a migration survives a repeat.** If the answer to a step is lost (any version of rqlite) or the step is applied twice (rqlite 10.0.0 to 10.6.6), the second time it must not fail. It happened to blobgate: the start of its program failed with `duplicate column name` because a node of rqlite applied an `ALTER TABLE` twice; blobgate 0.17.1 (2026-12-11) goes on when the column is there [release notes of blobgate 0.17.1]. Two rules follow:
   - `ALTER TABLE ADD COLUMN` and `CREATE ...` are done only after a check against `sqlite_schema` or `pragma_table_info`, in the same batch as the row in `schema_migrations`, and the row of the version is written with `INSERT OR IGNORE`;
   - the test of a migration applies each step twice in a row (the relay modes `rmTwice` and `rmLostAnswer` of `tests/support/rqrelay.nim`) and compares the schema with the reference.
 - **The base version.** v1 is the new schema of section 5. The old database is not migrated (backward compatibility is not needed); the move is in section 12.1.
 - **After v1** changes go as expand and contract (NFR-010): first a new column or table, and the code writes to both; one release later the old one is removed. A hard change of a table is the 12 steps of SQLite (`CREATE new`, `INSERT ... SELECT`, `DROP`, `ALTER ... RENAME`) inside one batch.
-- **Built (stage 1).** `migrate` of `src/core/schema.nim` takes a list of `Migration` (a version, a name, statements that are safe to run again, and `addColumns` for `ALTER TABLE ... ADD COLUMN`, which looks at the table first and forgives a `duplicate column name` when the column is there). It keeps `schema_migrations` (version, name, checksum, time), refuses with `SchemaError` a database that holds a newer version or a step whose checksum differs, and writes the version in the same batch as the statements. The one step now is the baseline: the schema of 2026-12-12 as it is (the old `ddl`), whose checksum `tests/unit/tmigrations.nim` pins, so a change of the old text fails there and is made as a new step. Schema v1 of section 5 replaces the baseline at stage 2.
+- **Built (stage 1).** `migrate` of `src/core/schema.nim` takes a list of `Migration` (a version, a name, statements that are safe to run again, and `addColumns` for `ALTER TABLE ... ADD COLUMN`, which looks at the table first and forgives a `duplicate column name` when the column is there). It keeps `schema_migrations` (version, name, checksum, time), refuses with `SchemaError` a database that holds a newer version or a step whose checksum differs, and writes the version in the same batch as the statements. The one step now is the baseline: the schema of 2026-12-12 as it is (the old `ddl`), whose checksum `tests/unit/tmigrations.nim` pins, so a change of the old text fails there and is made as a new step. Schema v1 of section 5 is `src/core/schemav1.nim` (stage 2, section 5.10); the core runs it from stage 3, and `migrate` is then given `migrationsV1` for a new database.
 - **Tests.**
   - The schema of a fresh database equals the schema made by all the migrations from v1, by `sqlite_schema`.
   - Every table is `STRICT`, has a `tenant_id` (except the tables of the shard), has its time in `INTEGER`, and has a row in this document.
@@ -408,7 +474,7 @@ The stages go in order, and each ends with green tests and this document brought
    - `RqClient`: levels of reading, a classification of failures (`RqOutcome`), a repeat of what certainly was not applied, metrics. The buffer of batches is an option by measurement (section 6.8) and is not built.
    - The mechanism of migrations: `schema_migrations`, a check of the version at the start.
    - A test of the repository that forbids `strong` and non-deterministic functions.
-2. **Schema v1:** the DDL of section 5 as migration 1; the reference of this document (a table, its owner, class and term); tests of the schema.
+2. **Schema v1. Built.** The DDL of section 5 as migration 1 of its own, `migrationsV1` in `src/core/schemav1.nim` (49 tables, all `STRICT`, time in milliseconds); the reference of this document (section 5.10: a table, its owner, class and term); the tests of the schema: `tests/unit/tschemav1.nim` (SQLite in memory: the rules of section 4 and the rows of 5.10) and `tests/integration/tschemav1.nim` (rqlite of its own, two nodes: the step, applied twice and with a lost answer, makes one schema). **The core does not run it yet:** the old tables have the same names with other columns, so the code moves to it at stage 3, not table by table; until then `core/schema.nim` runs the old schema. What the DDL changed against sections 5.1 and 5.3 is listed at the end of 5.10.
 3. **The write paths** by section 6, one module at a time: `createRun` and the bundle; the journal (compare-and-swap); `step_attempts`; the lease of a run (`run_live`); locks; approvals; MFA; the schedule; the outbox and the move of webhooks, statuses of pull requests and the export of the audit onto it; `core_epoch`.
 4. **Archive and terms of keeping:** the export of finished runs to blobgate after 7 days, reading the archive in the UI and the API with a check of the chain of hashes, deletion in batches, VACUUM, the terms of the shard and of the organisations, legal hold, an alert on runs that were not exported.
 5. **Operation and the split of rqlite:** a rqlite of its own for `cinim-storage` (section 10), rqlite 10.9.1 or later in the chart, the backup (blobgate by default, configurable), the check of restoring, handing over the leadership before a stop, monitoring.
