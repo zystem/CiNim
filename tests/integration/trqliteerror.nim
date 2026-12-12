@@ -41,7 +41,7 @@ proc openDescriptors(): int =
 proc askOnce() =
   ## a client made for one question and dropped, as a request of the core's API makes one
   var one = newRq(url)
-  discard one.query(%*[["SELECT 1"]], level = "weak")
+  discard one.query(%*[["SELECT 1"]], level = rlWeak)
 
 suite "NFR-013 rqlite client: a client that is dropped leaves no connection open":
   if url.len == 0:

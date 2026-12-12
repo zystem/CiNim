@@ -1,6 +1,6 @@
 # The database of CiNim (rqlite): design and plan
 
-*Explanation and reference, written as a design. Status: accepted by the owner on 2026-12-12, except the load target of a small cluster, which is postponed. **Nothing described here is built yet**; where the text says "now", it means the code of `main` on 2026-12-12. A schema of the old shape need not be kept: the owner decided that backward compatibility with today's schema is not needed. The document rests on `docs/specification.md` (decisions D-xx, requirements NFR, DAT, BKP, PIP, AUD) and on the sources of section 14.*
+*Explanation and reference, written as a design. Status: accepted by the owner on 2026-12-12, except the load target of a small cluster, which is postponed. **Only stage 1 of the plan (section 12) is built**: the client of rqlite and the mechanism of migrations (sections 6.8 and 7, "Built" in each). The rest is not built; where the text says "now", it means the code of `main` on 2026-12-12, before stage 1. A schema of the old shape need not be kept: the owner decided that backward compatibility with today's schema is not needed. The document rests on `docs/specification.md` (decisions D-xx, requirements NFR, DAT, BKP, PIP, AUD) and on the sources of section 14.*
 
 Marks: **[code]** checked in the code; **[spec]** said so in the specification; **[external]** from an outside source; **[estimate]** a calculation, not a measurement; **[not checked]** has to be checked before it is relied on.
 
@@ -286,6 +286,14 @@ As built in `src/core/joblocks.nim` (pull request 9), with no change of the prot
 - **Grouping (an option by measurement).** Modules that write many small things (transitions of steps, `step_attempts`) put the operations into a buffer of the thread and send them as one batch every 20 to 50 ms. This is the advice of rqlite, "more statements in one request" [external]. The caller gets the answer after the batch is committed. The queued writes of rqlite are not used: they are acknowledged before the commit [external].
 - **Metrics.** The duration of a request, the number of statements in a batch, repeats by reason, ambiguous outcomes.
 
+**Built (stage 1).** `src/common/rqlite.nim`:
+- `query(..., level)` takes a `ReadLevel` (`rlNone`, `rlWeak`, `rlLinearizable`; there is no `strong`) and the default is `rlLinearizable`; `readForDecision` and `readForView` name the two uses. A repository test refuses `"strong"` in `src/`.
+- A failed call raises `RqError` (rqlite answered with an error: as before) or `RqTransportError` (no answer: the connection, the time), and both carry `outcome`: `roNotApplied` (no connection, or rqlite said it has no leader or is not ready), `roUnknown` (a timeout, a connection lost after the request went out, an error of rqlite's own) or `roRefused` (HTTP 4xx, an error of a statement). `RqAmbiguous` of the text above is `outcome == roUnknown`.
+- A read is sent again after any failure but a refusal; a write only after `roNotApplied`; the pause grows from 100 ms to 1 s and the budget is `retryBudgetMs`, 10 s by default (`newRq(url, retryBudgetMs = ...)`; 0 for none). The error that is raised in the end says how many tries there were. `retry = false` on a call is for a probe (the readiness of the core, the watchdog), which says what is now.
+- `rqStats()` counts the calls, the repeats, the outcomes and the calls given up with the budget spent for the whole process. **Not built:** the metrics are not on the `/metrics` page yet; the grouping of writes into batches.
+- **A cost to know:** while rqlite is down every call waits for its budget (10 s) before it fails, where it failed at once before. A loop of many calls is slowed by that many times 10 s; a shared breaker, which would fail the calls that follow one that was given up, is a later option. The probes do not wait.
+- **Not changed:** `RqError` is still what the handlers catch. Several of them (`addOrganization` in the API, the opening of a log stream, the insert of a job) take any `RqError` for "already there"; a refusal that is not a duplicate is read the same way. Narrowing them to a duplicate is a later change.
+
 ## 7. Migrations
 
 - **Record.** `schema_migrations(version PK, name, checksum, applied_at)`. A migration is a numbered constant in a migrations module of the core (it does not exist yet); each is one batch with `?transaction`, together with a row in `schema_migrations`.
@@ -295,6 +303,7 @@ As built in `src/core/joblocks.nim` (pull request 9), with no change of the prot
   - the test of a migration applies each step twice in a row (the relay modes `rmTwice` and `rmLostAnswer` of `tests/support/rqrelay.nim`) and compares the schema with the reference.
 - **The base version.** v1 is the new schema of section 5. The old database is not migrated (backward compatibility is not needed); the move is in section 12.1.
 - **After v1** changes go as expand and contract (NFR-010): first a new column or table, and the code writes to both; one release later the old one is removed. A hard change of a table is the 12 steps of SQLite (`CREATE new`, `INSERT ... SELECT`, `DROP`, `ALTER ... RENAME`) inside one batch.
+- **Built (stage 1).** `migrate` of `src/core/schema.nim` takes a list of `Migration` (a version, a name, statements that are safe to run again, and `addColumns` for `ALTER TABLE ... ADD COLUMN`, which looks at the table first and forgives a `duplicate column name` when the column is there). It keeps `schema_migrations` (version, name, checksum, time), refuses with `SchemaError` a database that holds a newer version or a step whose checksum differs, and writes the version in the same batch as the statements. The one step now is the baseline: the schema of 2026-12-12 as it is (the old `ddl`), whose checksum `tests/unit/tmigrations.nim` pins, so a change of the old text fails there and is made as a new step. Schema v1 of section 5 replaces the baseline at stage 2.
 - **Tests.**
   - The schema of a fresh database equals the schema made by all the migrations from v1, by `sqlite_schema`.
   - Every table is `STRICT`, has a `tenant_id` (except the tables of the shard), has its time in `INTEGER`, and has a row in this document.
@@ -395,8 +404,8 @@ For the TESTING cluster (section 12.1) the two moves are done together: CiNim ge
 The stages go in order, and each ends with green tests and this document brought up to date. No dates are set: the owner sets them.
 
 0. **Decisions of the owner** (section 15). Done, except the load target.
-1. **The base.**
-   - `RqClient`: levels of reading, a classification of failures, `RqAmbiguous`, a repeat of what certainly was not applied, a buffer of batches, metrics.
+1. **The base. Built.**
+   - `RqClient`: levels of reading, a classification of failures (`RqOutcome`), a repeat of what certainly was not applied, metrics. The buffer of batches is an option by measurement (section 6.8) and is not built.
    - The mechanism of migrations: `schema_migrations`, a check of the version at the start.
    - A test of the repository that forbids `strong` and non-deterministic functions.
 2. **Schema v1:** the DDL of section 5 as migration 1; the reference of this document (a table, its owner, class and term); tests of the schema.

@@ -196,7 +196,7 @@ proc dekFor(c: var RqClient; kek: KekProvider; tenant: string; create: bool): tu
     let w = kek.wrap(dek, dekAad(tenant))
     told(w.ok or not w.retry)
     if not w.ok: return (false, w.retry, @[], "the key of the secrets cannot wrap: " & w.error)
-    discard c.execute(%*[["INSERT OR IGNORE INTO org_keys (tenant_id, wrapped, created_at) VALUES (?, ?, strftime('%s','now'))", tenant, w.wrapped]])
+    discard c.execute(%*[["INSERT OR IGNORE INTO org_keys (tenant_id, wrapped, created_at) VALUES (?, ?, ?)", tenant, w.wrapped, getTime().toUnix()]])
     # another writer may have been first: read what is stored, that is the key
     wrapped = c.query(%*[["SELECT wrapped FROM org_keys WHERE tenant_id = ?", tenant]])["results"][0]{"values"}[0][0].getStr
   let u = kek.unwrap(wrapped, dekAad(tenant))
