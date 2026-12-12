@@ -6,7 +6,7 @@ import rqlite
 proc databaseReady*(url: string; timeoutMs: int): tuple[ok: bool, why: string] =
   try:
     var c = newRq(url, timeoutMs)
-    discard c.query(%*[["SELECT 1"]], level = "weak")
+    discard c.query(%*[["SELECT 1"]], level = rlWeak, retry = false)      # a probe says what is now: it does not wait for a better answer
     (true, "")
   except CatchableError as e:
     (false, e.msg)
