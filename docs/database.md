@@ -32,7 +32,7 @@ Marks: **[code]** checked in the code; **[spec]** said so in the specification; 
 - **Deletion.** The history of runs is never deleted: there is no `DELETE` for `runs`, `run_journal`, `steps`, `jobs`, `log_streams`, `step_drains`, `run_approvals`.
 - **A retry of a step** overwrites the fields of the attempt in `steps` (`src/core/scheduler.nim`): the exit code, the reason, the diagnosis of the Pod. The history of attempts is left only in `log_streams`.
 - **No backup.** The rqlite subchart 2.0.0 installs rqlite 9.1.3.
-- **Dead parts.** The tables `leases` and `job_controllers`, the column `runs.bundle_id` and six columns of `execution_profiles` are used nowhere.
+- **Dead parts.** The tables `leases` and `job_controllers`, the column `runs.bundle_id` and six columns of `execution_profiles` are never read: `node_selector`, `runtime_class`, `storage_class`, `network_class` and `trust_level` are not touched at all, and `cluster_id` is only written, always as `'default'`, when a profile is made. The columns `organizations.settings` and `organizations.plan` are never read or written either.
 
 ## 3. Load: a small cluster by default, the ceiling by measurement
 
@@ -95,13 +95,13 @@ The tables are given by class. The main columns are named; the full DDL is writt
 
 ### 5.1 Configuration of the shard and of the organisations (cold, small, kept without a term)
 
-- `organizations(id, slug, name, state, network_egress, network_ingress, disabled_at, created_at)`. The columns `settings` and `plan` and the separate `tenant_id` go: `tenant_id = id`.
+- `organizations(id, slug, name, state, network_egress, network_ingress, disabled_at, created_at)`. The columns `settings` and `plan` (never read or written) and the separate `tenant_id` go: `tenant_id = id`.
 - `groups(id, tenant_id, parent_id, slug, path, depth, repository, created_at)` and `group_policy(group_id, protected_refs, allowed_profiles, required_approvals, allowed_callers, status_target, default_ref, allowed_registries, max_step_timeout, cache_quota_bytes, cache_retention_days)`. The policy is apart from the tree, and `group_settings` is merged into it.
 - `variables(tenant_id, scope_kind, scope_id, name, value, updated_at)`: one table in place of `shard_variables`, `org_variables` and `group_variables`. For the shard, `tenant_id = ''` and `scope_kind = 'shard'`.
 - `secrets(tenant_id, group_id, name, version, value_enc, protected, updated_at)`, `org_keys`, `vault_meta`: the same in meaning.
 - `registries`, `deploy_profiles`, `org_storage`, `triggers`, `webhooks`, `audit_sinks`: the same in meaning.
 - `org_retention`: the terms of an organisation (section 5.5).
-- `execution_profiles`: only the columns that are read. `cluster_id`, `node_selector`, `runtime_class`, `storage_class`, `network_class` and `trust_level` go until there is code for them.
+- `execution_profiles`: only the columns that are read. `cluster_id` (written, never read), `node_selector`, `runtime_class`, `storage_class`, `network_class` and `trust_level` go until there is code for them.
 - Access: `users`, `roles`, `role_permissions`, `role_bindings`, `api_tokens`, `teams`, `team_members`, `ldap_servers`, `ldap_group_map`, `oidc_providers`, `oidc_group_map`, `user_mfa`, `webauthn_credentials`, `vcs_identities`, `controller_credentials`.
 
 ### 5.2 The short-lived state of a login: in the memory of the core (decided by the owner, 2026-12-11)
@@ -154,7 +154,7 @@ The state of the shim (an option by measurement): `shim_json` and `shim_seen_at`
 
 ### 5.5 History: a mandatory archive after 7 days (decided by the owner, 2026-12-11)
 
-**The rule.** 7 days after a run has ended (`archive_after_days`, 7 by default) its journal, its `steps` and its `step_attempts` are written as one compressed object into the store of the organisation: blobgate, the purpose `history` in `org_storage`. Then the rows are deleted from rqlite, and `runs.archived_at` is filled. The UI and the API read the archive when `archived_at` is filled. In rqlite there stays only the row of `runs` with the result, the totals of steps and the reference to the archive. Temporal archives history the same way [external].
+**The rule.** 7 days after a run has ended (`archive_after_days`, 7 by default) its journal, its `steps` and its `step_attempts` are written as one compressed object into the store of the organisation: blobgate, the purpose `history` in `org_storage`. Then the rows are deleted from rqlite, and `runs.archived_at` is filled. The UI and the API read the archive when `archived_at` is filled. In rqlite there stays only the row of `runs` with the result, the totals of steps and the reference to the archive. Temporal archives the history of closed workflow executions to blob storage, S3 among them, in the same way [external].
 
 **The order of the export.** Each step can be repeated, and a break at any point loses nothing:
 1. The core reads the rows of the run (`linearizable`) and writes the object `history/<run_id>.jsonl.gz` into the store of the organisation. The object holds the version of the format, the journal with its hashes, the steps and the attempts.
@@ -188,7 +188,7 @@ If the object is not written (the store is not available, the organisation has n
 - the rows of `runs` for 90 days: about 90 MB;
 - the database of the shard: less than 1 GB.
 
-At the ceiling of NFR-006 the same rule gives about 25 GB for 7 days [estimate]. There a term shorter than 7 days, or a measurement of its own, is needed.
+At the ceiling of NFR-006 the same rule gives about 20 GB for 7 days (700 000 runs, about 30 KB of rows each) [estimate]. There a term shorter than 7 days, or a measurement of its own, is needed.
 
 ### 5.6 Artifacts, caches, legal hold, logs under a hold
 
@@ -249,7 +249,7 @@ The core keeps `journal_seq` and `journal_tip` of every live run in memory: it i
 - `UPDATE run_live SET journal_seq = ?, journal_tip = ? WHERE run_id = ? AND journal_seq = ?`;
 - the side effect of the call (`alongside`, as now).
 
-A repeated key of a call rolls the whole batch back. If the compare-and-swap does not pass (`rows_affected = 0` with no error), the core reads the tail again and repeats. The whole journal is read only by the check of the chain and when the journal is given to the executor at a lease.
+A duplicate call key that raises a constraint error rolls back a transactional batch. An UPDATE that matches zero rows succeeds in SQL. The sequence above therefore needs the transaction guard described in section 12.2 before it is safe to retry. The whole journal is read only by the check of the chain and when the journal is given to the executor at a lease.
 
 ### 6.3 Claiming a step
 
@@ -323,10 +323,10 @@ Temporal does so: a base `schema.sql` and migrations by version [external]. The 
 - **Version.** The rqlite subchart is updated to install rqlite 10.9.1 or later (the upstream chart 2.0.0 has `appVersion: 10.8.1`, and our archive of `rqlite-2.0.0.tgz` gives 9.1.3). The image tag is pinned by digest.
 - **Backup** (BKP-005, NFR-007). A backup is needed exactly when the database of the shard is gone (all nodes lost; on a small installation the only node, NFR-012). So its copy must be readable without this database. The ways, seen from that side:
   - **(a) `-auto-backup` of rqlite of CiNim into the S3 door of blobgate (the default).** blobgate gives an S3 interface whatever the backend of the store is (`BLOBGATE_S3_PORT`; the access key is the name of a tenant, the bucket is the name of a store, path-style addresses, parts of at most 8 MiB) [documentation of blobgate, page s3.md]. For rqlite it is a plain S3 with `endpoint` and `force_path_style`, and the backend behind the door can change without a change of the settings of the backup. blobgate keeps the list of its stores in its own database, not in the database of CiNim, so the loss of the database of CiNim does not hide the backup. While the database was shared this was impossible: the loss of the one database took the list of stores with it.
-  - **(b) `-auto-backup` of rqlite straight into the S3 of the backend** (a bucket of Garage from the chart `cinim-storage`). The metadata of Garage lives in Garage, not in rqlite, so restoring after a total loss works. Only the leader makes the backup, and only when something changed; an interval of 5 min gives the RPO of NFR-007 [spec, external]. The cost: the backup is tied to a backend and not to the door of blobgate.
+  - **(b) `-auto-backup` of rqlite straight into the S3 of the backend** (a bucket of Garage from the chart `cinim-storage`). The metadata of Garage lives in Garage, not in rqlite, so restoring after a total loss works. Only the leader makes the backup, and only when something changed; NFR-007 requires an RPO of at most 5 min, measured from the latest recoverable state (section 12.2). The cost: the backup is tied to a backend and not to the door of blobgate.
   - **Decided by the owner on 2026-12-12: the backup is configurable, and by default it goes to blobgate** (variant (a)). The settings in the chart `cinim-shard`:
     - `rqlite.backup.target`: `blobgate` (the default), `s3` (any S3 by `endpoint`, `region`, `bucket`, `path`; this is variant (b) and an outside S3) or `gcs` [external: rqlite 10.7.0 can write to S3 and to Google Cloud Storage]. The value `off` is allowed only together with `rqlite.backup.acknowledgeNoBackup: true`: on one node (NFR-012) the backup is the only copy of the database and of the master secret.
-    - `rqlite.backup.interval`: 5 minutes by default (the RPO of NFR-007).
+    - `rqlite.backup.interval`: 5 minutes by default, subject to the recovery measurements in section 12.2.
     - The access keys come from a Secret; in the settings file of rqlite they are put in from the environment (`$NAME`) [external: the rqlite documentation on backup], and `values.yaml` does not hold them.
     - rqlite has one target of backup at a time. It does not give two targets at once (for example blobgate and an outside S3); a second copy needs a mechanism of its own, which this document does not cover.
     - **The dependency with the default value.** The backups of CiNim are kept in a service that blobgate answers for. They can be read while blobgate is alive and knows its store. The backup of the database of blobgate itself is a matter of its project.
@@ -354,7 +354,7 @@ Temporal does so: a base `schema.sql` and migrations by version [external]. The 
 - The migrations of the two projects do not share a file.
 - One blobgate can serve several shards without depending on the database of one of them.
 
-**What it costs** [estimate]: three more Pods of rqlite (about 33 MiB of memory a node by the measurement of A.2, the CPU request 1 of the subchart default) and one more volume. For a small installation of NFR-012 (8 vCPU / 10 GiB, one rqlite node) the second rqlite is one more Pod with the smallest requests. The chart needs a mode "one rqlite node for each" for it.
+**What it costs** [estimate]: three more Pods of rqlite (about 33 MiB of memory in total for three nodes by the measurement of A.2, at idle; the CPU request 1 of the subchart default is for each node) and one more volume. For a small installation of NFR-012 (8 vCPU / 10 GiB, one rqlite node) the second rqlite is one more Pod with the smallest requests. The chart needs a mode "one rqlite node for each" for it.
 
 **What changes in the charts** (separate work after approval):
 - `cinim-storage` gets a rqlite subchart of its own (the same `rqlite` chart, with a `fullnameOverride`, for example `storage-rqlite`). `blobgate.rqliteUrl` points to it and not to `http://rqlite` of the shard. This field is set in `deploy/charts/cinim-storage/values.yaml` now.
@@ -367,7 +367,7 @@ Temporal does so: a base `schema.sql` and migrations by version [external]. The 
 2. Stop blobgate (`replicas: 0`). The store is not available, the uploads of shims wait and repeat; the downtime is minutes.
 3. Take the database of the shard (`GET /db/backup`), load it into the new cluster, keep only `storage_*` in the new one; compare the number of rows of each table `storage_*` in both clusters.
 4. Start blobgate with the new address, run `:check` of each store.
-5. Only then delete `storage_*` from the database of the shard. Before this step the way back is simple: return the old address.
+5. Only then delete `storage_*` from the database of the shard. For the combined TESTING move, retain the original database until the owner authorises deletion (section 12.1). Switching the address back is sufficient only while the new catalogue has accepted no changes.
 6. Switch on the backup of the new cluster (section 9).
 
 For the TESTING cluster (section 12.1) the two moves are done together: CiNim gets the new schema and a new rqlite cluster with the configuration carried over, and blobgate moves to its own cluster with this tool, so the objects in the stores stay known to blobgate.
@@ -430,6 +430,31 @@ The new schema v1 does not agree with the old one in the names of tables (`runs`
 
 **Not run.** Neither the export nor the import is written. The sizes and the content of the tables of the live TESTING cluster have not been looked at.
 
+### 12.2 Audit recommendations and acceptance criteria
+
+These proposals refine the implementation plan. The choice of which core keeps write authority at startup still needs an owner decision.
+
+**Fix first on the current schema**
+
+- **Approvals (section 6.6).** In `src/core/scheduler.nim`, commit the vote and the resulting transition together. Return the committed state, including when a concurrent answer or timeout has already moved the run. Use the relay to drop the reply to the deciding vote, then repeat it. Check that the vote is counted once and that the caller sees the stored outcome. Also submit an approval and a rejection concurrently and check both replies against the committed order.
+- **Schedules (section 6.6).** Make the trigger ID and scheduled minute identify one firing. Commit the claim together with its run or a durable reason for skipping it. Restart the core at the boundary between the current claim and run creation, then repeat the poll after a lost reply. Each due minute must resolve to one run or one recorded skip.
+
+**Resolve before freezing schema v1**
+
+- **Journal (section 6.2).** Make the expected sequence, hash tip and writer epoch preconditions of the entire transaction. A stale precondition must roll back or suppress every write, including the journal insert and the caller's side effect. Exercise each stale value independently and verify that the row, tip and side effect are unchanged. After a lost successful reply, repeating the call must return the recorded outcome and apply the side effect only once.
+- **Writer epoch (sections 1 and 6.7).** Decide whether a second core must refuse startup or may take over from a live writer. Specify how the successful claimant obtains its epoch atomically and how a writer distinguishes a stale run version from loss of its epoch. Start two cores together, pause the active core across a handover and resume it. Only the authorised writer may commit. An ordinary run-version conflict should leave that writer operational.
+- **Archive and retry (section 5.5).** Give each exported run version an immutable object key. Publish the pointer only if the run is still terminal and its version and journal tip still match the export. Make publication and retry mutually exclusive in the database. Delete source rows only for the published version. Pause export after upload, retry the run and resume export. The old export must leave the resumed run and its history intact.
+
+**Verify before switching TESTING**
+
+- **Recovery (section 9).** Under sustained writes, measure the age of the latest state recoverable from a completed backup. Include upload time and a failed upload when choosing the interval and alert threshold. Restore a clean shard, verify the audit chain, decrypt a test secret and complete a control run. Record the observed data loss against the five-minute RPO and the time to service against the thirty-minute RTO.
+- **Cutover and rollback (sections 10 and 12.1).** Use one runbook for both database moves. Mark the last point at which switching addresses back preserves all accepted writes. Specify when writes reopen and how to reconcile later catalogue changes before rollback. Rehearse uploading an object after cutover and reading it after rollback. Keep the original databases until the owner accepts the result.
+
+**Measurement and test coverage**
+
+- **Journal contention (sections 3 and 11).** Run short pipelines alongside one long journal on representative storage. Measure p95 append latency for the short runs and time spent waiting for the journal lock. Repeat with the revised append path under the same workload before choosing batching or a separate ready queue.
+- **Integration tests (section 11).** Give local development and CI one entry point for the rqlite suites. Today `nimble testint` lists individual files while `tools/test/run.sh` discovers integration tests, including `trqleader`. Verify that both entry points select the leader-change and lost-reply checks. Keep the Kubernetes scenario explicitly selectable.
+
 ## 13. What to learn from others and what to avoid
 
 **Taken over:**
@@ -458,7 +483,7 @@ The new schema v1 does not agree with the old one in the names of tables (`runs`
 - rqlite: [Read Consistency](https://rqlite.io/docs/api/read-consistency), [Linearizable reads in 8.32](https://philipotoole.com/faster-reads-same-guarantees-linearizable-consistency-in-rqlite-8-32/), [Performance guide](https://rqlite.io/docs/guides/performance/), [Queued Writes](https://rqlite.io/docs/api/queued-writes/), [Bulk Writes](https://rqlite.io/docs/api/bulk-api/), [Design](https://rqlite.io/docs/design), [rqlite 8.0: large datasets](https://philipotoole.com/rqlite-8-0-large-dataset-support-and-core-feature-upgrades/), [rqlite 9.0: disk usage](https://philipotoole.com/building-rqlite-9-0-cutting-disk-usage-by-half/), [Backup and Restore](https://rqlite.io/docs/guides/backup), [Automatic S3 backups](https://www.philipotoole.com/adding-automatic-s3-backups-to-rqlite/), [CDC](https://rqlite.io/docs/guides/cdc/), [rqlite 9.0 CDC](https://philipotoole.com/rqlite-9-0-real-time-change-data-capture-for-distributed-sqlite/), [FAQ](https://rqlite.io/docs/faq), [rqlite 10.0](https://philipotoole.com/rqlite-10-0-better-clustering-and-better-management/), [Releases](https://github.com/rqlite/rqlite/releases), [issue #3000](https://github.com/rqlite/rqlite/issues/3000), [Jepsen tests of rqlite (third party)](https://github.com/wildarch/jepsen.rqlite/blob/main/doc/blog.md), [Testing read consistency](https://philipotoole.com/testing-rqlite-read-consistency/).
 - SQLite: [STRICT tables](https://sqlite.org/stricttables.html), [WITHOUT ROWID](https://www.sqlite.org/withoutrowid.html).
 - GitLab: [Pipeline data partitioning](https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/ci_data_decay/pipeline_partitioning), [CI/CD data time decay](https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/ci_data_decay/), [Table size limits](https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/database_size_limits), [Sharding by top-level namespace](https://handbook.gitlab.com/handbook/engineering/data-engineering/database-excellence/database-frameworks/doc/root-namespace-sharding/).
-- Temporal: [Persistence](https://docs.temporal.io/temporal-service/persistence), [History service](https://github.com/temporalio/temporal/blob/v1.23.1/docs/history-service.md).
+- Temporal: [Persistence](https://docs.temporal.io/temporal-service/persistence), [Archival](https://docs.temporal.io/temporal-service/archival), [History service](https://github.com/temporalio/temporal/blob/v1.23.1/docs/history-service.md).
 - Kubernetes: [KEP-589 Efficient Node Heartbeat](https://www.kubernetes.dev/resources/keps/589/), [Leases](https://www.kubernetes.io/docs/concepts/architecture/leases/), [Gardener etcd](https://gardener.cloud/docs/gardener/concepts/etcd).
 - Queues and idempotency: [Introducing Solid Queue](https://dev.37signals.com/introducing-solid-queue/), [Solid Queue](https://github.com/rails/solid_queue), [Idempotency keys (brandur)](https://brandur.org/idempotency-keys), [Stripe: idempotency](https://stripe.com/blog/idempotency), [Polling publisher](https://microservices.io/patterns/data/polling-publisher.html).
 - Sharding: [Notion: Herding elephants](https://notion.com/blog/sharding-postgres-at-notion), [Buildkite: database migration](https://buildkite.com/docs/pipelines/announcements/database-migration), [Citus: schema sharding lessons](https://www.citusdata.com/blog/2016/12/18/schema-sharding-lessons/).
