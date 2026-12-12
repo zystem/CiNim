@@ -41,7 +41,7 @@ suite "an answer cut short does not end the program":
     check raised.len > 0 and not raised.startsWith("DEFECT")
   test "the rqlite client reports it as an RqError or another error that a loop handles":
     let port = serveOnce("HTTP/1.1\r\n\r\n")
-    var c = newRq("http://127.0.0.1:" & $port)
+    var c = newRq("http://127.0.0.1:" & $port, retryBudgetMs = 0)      # no retry of its own: the first failure is what the test looks at
     var handled = false
     try: discard c.query(%*[["SELECT 1"]])
     except CatchableError: handled = true
@@ -84,7 +84,7 @@ suite "a request that timed out leaves no answer behind for the next one":
           except CatchableError: discard
         c.close()
       a.s.close(), (srv, answer(1), answer(2)))
-    var c = newRq("http://127.0.0.1:" & $port, timeoutMs = 300)
+    var c = newRq("http://127.0.0.1:" & $port, timeoutMs = 300, retryBudgetMs = 0)      # no retry of its own: the test is about the connection after a timeout, and needs the timeout to be raised
     var timedOut = false
     try: discard c.query(%*[["SELECT 1"]])
     except CatchableError: timedOut = true

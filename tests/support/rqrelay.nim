@@ -4,7 +4,8 @@
 ## - rmTwice: the call was applied twice and the answer is the second one's (a write that cannot be applied again, such as an INSERT of a row that is there, is refused the second time);
 ## - rmLostAnswer: the call was applied and the answer was lost: the caller gets an error for a call that was done;
 ## - rmRefuse: the call was not applied and is refused ("leader not found"): the leader went away between this call and the one before it.
-## Every other call goes through as it is. Only the calls to `/db/execute` whose body holds `matches` are changed; `matchedCount` says how many were.
+## Every other call goes through as it is. Only the calls to `/db/execute` (or to the path `onPath`, `/db/query` for a read) whose body holds `matches` are changed, the first `times` of them
+## when `times` is more than 0 (then the relay passes the rest: a leader that comes back); `matchedCount` says how many were changed.
 ## A deterministic stand-in for what tests/integration/trqleader.nim finds by killing a leader, as blobgate's `twiceDB` is for its own.
 import std/[httpclient, locks, strutils]
 import freeport
@@ -18,14 +19,18 @@ var
   target = ""
   mode = rmPass
   matching = ""
+  onPath = "/db/execute"
+  limit = 0
   matchedCalls = 0
 initLock(lock)
 
-proc setRelay*(base: string; m: RelayMode; matches = "") =
+proc setRelay*(base: string; m: RelayMode; matches = ""; path = "/db/execute"; times = 0) =
   withLock lock:
     target = base.strip(chars = {'/'})
     mode = m
     matching = matches
+    onPath = path
+    limit = times
     matchedCalls = 0
 
 proc matchedCount*(): int =
@@ -43,15 +48,16 @@ proc onRequest() {.raises: [], gcsafe.} =
       let uri = getUri()
       let meth = getMethod()
       let body = if meth == "POST": getBody() else: ""
-      var base, want: string
+      var base, want, wantPath: string
       var m: RelayMode
+      var hit = false
       withLock lock:
         base = target
         m = mode
         want = matching
-      let hit = m != rmPass and uri.startsWith("/db/execute") and want.len > 0 and want in body
-      if hit:
-        withLock lock: inc matchedCalls
+        wantPath = onPath
+        hit = m != rmPass and uri.startsWith(wantPath) and want.len > 0 and want in body and (limit == 0 or matchedCalls < limit)
+        if hit: inc matchedCalls
       let json = @["Content-Type: application/json"]
       if hit and m == rmRefuse:
         reply(Http503, """{"error":"leader not found"}""", json)

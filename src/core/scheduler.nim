@@ -622,7 +622,7 @@ proc probeAndAge*(c: var RqClient; coreStartedAt: int64) =
   ## once per watchdog pass: rqlite and the log circuit are probed by core itself, and silence ages every component
   let now = epochTime()
   var dbUp = true
-  try: discard c.query(%*[["SELECT 1"]])
+  try: discard c.query(%*[["SELECT 1"]], level = rlWeak, retry = false)          # a probe: what is now, with no waiting
   except CatchableError: dbUp = false
   discard registrySet("rqlite", "state-store", (if dbUp: csUp else: csDown), now)
   let g = currentGate()

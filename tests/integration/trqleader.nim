@@ -49,7 +49,7 @@ var
 
 proc classify(e: ref Exception): (string, bool) =
   let name = $e.name
-  let known = e of RqError or e of HttpRequestError or e of OSError or e of IOError or e of TimeoutError or e of ProtocolError
+  let known = e of RqError or e of RqTransportError or e of HttpRequestError or e of OSError or e of IOError or e of TimeoutError or e of ProtocolError
   (name & ": " & e.msg.splitLines()[0][0 ..< min(200, e.msg.splitLines()[0].len)], known)
 
 proc load(w: int) {.thread.} =

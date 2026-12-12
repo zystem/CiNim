@@ -4,6 +4,8 @@
 ##   * no proc, func, const, template, iterator or macro is named `declared` (a magic of Nim);
 ##   * `newContext` is called in src/common/tlsctx.nim and nowhere else in `src/`: a `SslContext` has no destructor and the core grew by 13.5 MiB an hour on the ones it dropped (2026-11-29); the type
 ##     of that module has one, so the compiler destroys every context;
+##   * a read of rqlite is never `strong` (it goes through the Raft log like a write: docs/database.md, principle 4) and a SQL text in `src/` has no function of the clock or of chance
+##     (`'now'`, `random()`, `CURRENT_TIMESTAMP`...): the core gives the time and the ids, so that a write means the same on every node (principle 9);
 ##   * every test uses std/unittest: tools/test/run.sh reads the results of a file as XML from the formatter of that framework (tests/support/xmlresults.nim), and a file of another gives none;
 ##   * the repository holds no tokens: the shapes of the common ones (GitHub, GitLab, Slack, AWS) and private keys are looked for (a test vector is listed below with the reason);
 ##   * the repository holds no private addresses, host names or cluster names: those are the owner's, so they are not in this file either. A list of regular words, one per line, is read from
@@ -167,6 +169,34 @@ proc missingDocPaths*(path, text: string; exists: proc (p: string): bool): seq[F
       if ext.len < 2 or ext.len > 6: continue
       if not exists(p): result.add (path, n + 1, "names a file that is not in the repository: " & p)
 
+proc strongReads*(path, text: string): seq[Finding] =
+  ## `"strong"` as a read level in `src/`: the type `ReadLevel` of src/common/rqlite.nim has no such level, and a string level would bring it back
+  if not (path.startsWith("src/") and path.endsWith(".nim")): return
+  for n, raw in toSeq(text.splitLines):
+    let line = raw.code
+    if line.contains("\"strong\"") or line.contains("level=strong") or line.contains("level = \"strong"):
+      result.add (path, n + 1, "a strong read goes through the Raft log like a write: use readForDecision (linearizable) or readForView (weak) of src/common/rqlite.nim")
+
+const clockAndChance = ["'now'", "random()", "randomblob(", "current_timestamp", "current_time", "current_date", "unixepoch(", "datetime(", "date(", "strftime("]
+
+proc nonDeterministicSql*(path, text: string): seq[Finding] =
+  ## a function of the clock or of chance in a SQL text in `src/`: rqlite applies a statement on every node, and a statement must mean the same on each (docs/database.md, principle 9)
+  if not (path.startsWith("src/") and path.endsWith(".nim")): return
+  for n, raw in toSeq(text.splitLines):
+    let line = raw.code.toLowerAscii
+    if not (line.contains("select ") or line.contains("insert ") or line.contains("update ") or line.contains("delete ") or line.contains("create ")): continue
+    for f in clockAndChance:
+      var at = 0
+      var found = false
+      while true:
+        let i = line.find(f, at)
+        if i < 0: break
+        if i == 0 or not isIdent(line[i - 1]): found = true; break      # `update(` holds `date(`: the name stands alone or it is not the function
+        at = i + 1
+      if found:
+        result.add (path, n + 1, f & " in SQL: the core gives the time and the ids as arguments")
+        break
+
 proc bareTlsContexts*(path, text: string): seq[Finding] =
   ## `newContext(` in src/ outside src/common/tlsctx.nim
   if not (path.startsWith("src/") and path.endsWith(".nim")) or path == "src/common/tlsctx.nim": return
@@ -189,6 +219,19 @@ suite "CLAUDE.md rules: each rule sees a violation":
     check bareTlsContexts("src/core/x.nim", "let c = newTlsContext(caFile = f)\n# newContext( in a comment\n").len == 0
     check bareTlsContexts("src/common/tlsctx.nim", "TlsContext(context: newContext())\n").len == 0
     check bareTlsContexts("tests/unit/tx.nim", "let c = newContext()\n").len == 0
+  test "a strong read in src/ is seen, the other levels, a comment and a test are not":
+    check strongReads("src/core/x.nim", "let r = c.query(stmts, level = \"strong\")\n").len == 1
+    check strongReads("src/core/x.nim", "c.post(\"/db/query?level=strong\", s)\n").len == 1
+    check strongReads("src/core/x.nim", "let r = c.query(stmts, level = rlWeak)\n# \"strong\" in a comment\n").len == 0
+    check strongReads("tests/unit/tx.nim", "level = \"strong\"\n").len == 0
+  test "a function of the clock or of chance in SQL is seen, an argument and a plain statement are not":
+    check nonDeterministicSql("src/core/x.nim", "c.execute(%*[[\"INSERT INTO t (a) VALUES (strftime('%s','now'))\"]])\n").len == 1
+    check nonDeterministicSql("src/core/x.nim", "c.execute(%*[[\"UPDATE t SET at = datetime('now') WHERE id = ?\", id]])\n").len == 1
+    check nonDeterministicSql("src/core/x.nim", "c.query(%*[[\"SELECT random()\"]])\n").len == 1
+    check nonDeterministicSql("src/core/x.nim", "c.execute(%*[[\"INSERT INTO t (a) VALUES (?)\", getTime().toUnix()]])\n").len == 0
+    check nonDeterministicSql("src/core/x.nim", "let candidate = update(ids)\n").len == 0           # no SQL on the line
+    check nonDeterministicSql("src/core/x.nim", "c.execute(%*[[\"UPDATE t SET a = 1\"]]); update(ids)\n").len == 0      # `update(` is not `date(`
+    check nonDeterministicSql("tests/unit/tx.nim", "INSERT INTO t VALUES (datetime('now'))\n").len == 0
   test "a test that imports unittest2 is seen, std/unittest and the word elsewhere are not":
     check otherTestFramework("tests/unit/tx.nim", "import unittest2\n").len == 1
     check otherTestFramework("tests/unit/tx.nim", "import std/os, unittest2\n").len == 1
@@ -296,6 +339,10 @@ suite "CLAUDE.md rules: the repository keeps them":
     check scan(declaredName, files) == newSeq[string]()
   test "every TLS context is made by src/common/tlsctx.nim, which destroys it":
     check scan(bareTlsContexts, files) == newSeq[string]()
+  test "no read of rqlite is strong":
+    check scan(strongReads, files) == newSeq[string]()
+  test "no SQL in src/ holds a function of the clock or of chance":
+    check scan(nonDeterministicSql, files) == newSeq[string]()
   test "no test uses another framework than std/unittest":
     check scan(otherTestFramework, files) == newSeq[string]()
   test "no file holds the shape of a token or a private key outside the places for test keys":
