@@ -26,7 +26,7 @@ func available*(k: KubeApi): bool = k.ready
 
 # One call at a time through the clients of this process. A client keeps one TLS context and a closure, and ORC counts the references to them without atomics: two threads that call through
 # the same client (the HTTP threads share the one of api.nim) would corrupt the count. The calls are few and each is short, and a lock that is no allocation leaves nothing for LeakSanitizer.
-# The clients are made once, at the start of a process or of a thread, never for a request (NFR-013): the context of a client is destroyed with it (kubeclient 0.2.1 and later).
+# The clients are made once, at the start of a process or of a thread, never for a request (NFR-013): the context of a client is destroyed with it (kubeclient 0.2.1 and later, 0.3.0 now).
 var callLock: Lock
 initLock(callLock)
 

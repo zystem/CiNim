@@ -24,16 +24,29 @@
       }
     },
     "bearssl": {
-      "version": "0.3.1",
-      "vcsRevision": "6a98e65d6860971a4b5e7672a5c5ad8a737d5ef8",
-      "url": "https://github.com/status-im/nim-bearssl",
+      "version": "#ce8ff94f2482322ea9ca684f1d456af994ea67bb",
+      "vcsRevision": "ce8ff94f2482322ea9ca684f1d456af994ea67bb",
+      "url": "https://github.com/zystem/nim-bearssl",
       "downloadMethod": "git",
       "dependencies": [
         "nim",
         "unittest2"
       ],
       "checksums": {
-        "sha1": "31bd715d055f89d42e59911a8c2fb815e5d49d32"
+        "sha1": "c9f11633b4a84f2d2518a65d144f5a41c1c03e2a"
+      }
+    },
+    "bearssl_tls": {
+      "version": "#411348fc98657ac273338b5606151228d5ab35ec",
+      "vcsRevision": "411348fc98657ac273338b5606151228d5ab35ec",
+      "url": "https://github.com/zystem/nim-bearssl-tls",
+      "downloadMethod": "git",
+      "dependencies": [
+        "nim",
+        "bearssl"
+      ],
+      "checksums": {
+        "sha1": "58d8dbdbf1bb7aed8bb1ee7cbca49b0d285f46c9"
       }
     },
     "yyjson": {
@@ -49,17 +62,18 @@
       }
     },
     "kubeclient": {
-      "version": "0.2.1",
-      "vcsRevision": "a3ae02e75c7a2e4ad5170f23a96103b6dd364aeb",
+      "version": "0.3.0",
+      "vcsRevision": "468056535f2eb6ed3e11c45e696b5d3fb0f44dd9",
       "url": "https://github.com/zystem/nim-kubeclient",
       "downloadMethod": "git",
       "dependencies": [
         "nim",
+        "bearssl_tls",
         "yyjson",
         "unittest2"
       ],
       "checksums": {
-        "sha1": "6f9d95f60673a8bb9e8cffa9d23b577f6562717f"
+        "sha1": "132295c3d4cf7addd7ff743ad046451f20c20309"
       }
     },
     "db_connector": {
@@ -169,17 +183,18 @@
       }
     },
     "nimgrpc": {
-      "version": "0.9.0",
-      "vcsRevision": "a147b7f40bb427bbf468845cd9468aab8041b0a8",
+      "version": "0.10.0",
+      "vcsRevision": "125a02e38da0ef2d61487d099bf2643038f56f3c",
       "url": "https://github.com/zystem/nimgrpc",
       "downloadMethod": "git",
       "dependencies": [
         "nim",
         "bearssl",
+        "bearssl_tls",
         "chronos"
       ],
       "checksums": {
-        "sha1": "6361a422abdc2fc5ea331536d19d995d6e0f1eb6"
+        "sha1": "6e8d53e5eec57eb4c87ccf8cda1691f39398f5f8"
       }
     },
     "faststreams": {
