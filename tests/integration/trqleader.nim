@@ -88,7 +88,7 @@ proc load(w: int) {.thread.} =
         let now = getTime().toUnix()
         let first = c.acquire(run, profile, name, "lock#a", name, now)
         let second = c.acquire(run, profile, name, "lock#b", name, now)
-        c.release(run, profile, name, now)
+        c.release(run, profile, name, "unlock#a", now)
         l.ok = true
         let r = c.query(%*[["SELECT run_id, depth FROM run_locks WHERE profile_id = ? AND name = ?", profile, name]])["results"][0]{"values"}
         let held = if r != nil and r.len > 0: r[0][0].getStr & " at depth " & $r[0][1].getInt else: "nobody"

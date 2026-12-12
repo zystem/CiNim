@@ -10,6 +10,11 @@
 ## (every few seconds, and after each release) gives back what a finished, cancelled or lost run held, takes the finished off the waiting lists, hands a free lock to the
 ## first waiter, and completes a hand-over that a crash cut short (the lock is the waiter's but its record and its place on the list are still there).
 ## A queue is not limited: it is rows in the database, and a long one is worked off when the environment has time.
+##
+## Every call here can be done twice by rqlite's forwarding (a call sent to a follower is sent to the leader again when the answer was not read), or be answered with an
+## error after it was done, or be sent again by the executor (NFR-001, the owner's rule of 2026-12-09). So none of them counts with `depth + 1` or `depth - 1`: the depth
+## of a hold is what the run's own journal says (the `lock` records of the name minus its `unlock` records), written as that number, so that doing it again changes nothing,
+## and a record whose write was answered with an error is taken as written when the journal has it.
 import std/json
 import ../common/[rqlite, states]
 import journaldb, workkick
@@ -41,9 +46,17 @@ proc firstWaiter(c: var RqClient; profileId, name: string): tuple[found: bool, w
   if v == nil or v.len == 0: return
   (true, Waiter(id: v[0][0].getBiggestInt, runId: v[0][1].getStr, profileId: v[0][2].getStr, name: v[0][3].getStr, key: v[0][4].getStr, payload: v[0][5].getStr, jobKey: v[0][6].getStr))
 
+proc record(c: var RqClient; runId, key, kind, payload: string) =
+  ## the record of the call, once. An error is taken as an answer only when the journal does not have the record: rqlite's forwarding can apply the write twice, and the
+  ## second time is refused (the same key), so a record that is there is a write that was done
+  try: discard c.appendRow(runId, key, kind, payload, "")
+  except RqError:
+    let r = c.query(%*[["SELECT 1 FROM run_journal WHERE run_id = ? AND call_key = ?", runId, key]])["results"][0]{"values"}
+    if r == nil or r.len == 0: raise
+
 proc finishHandOver(c: var RqClient; w: Waiter) =
   ## the lock is the waiter's: its record is written (once) and it leaves the list, and its profile is told that the run can be led again
-  discard c.appendRow(w.runId, w.key, lockKind, w.payload, "")
+  c.record(w.runId, w.key, lockKind, w.payload)
   discard c.execute(%*[["DELETE FROM lock_waiters WHERE id = ?", w.id]])
   discard c.execute(%*[["UPDATE runs SET dirty = 1 WHERE id = ?", w.runId]])
   kickProfile(w.profileId)
@@ -61,37 +74,64 @@ proc settleName(c: var RqClient; profileId, name: string; now: int64) =
     let holder = c.holderOf(profileId, name)
     if holder.len == 0:
       let got = c.execute(%*[["INSERT OR IGNORE INTO run_locks (profile_id, name, run_id, depth, acquired_at, job_key) VALUES (?, ?, ?, 1, ?, ?)", profileId, name, fw.w.runId, now, fw.w.jobKey]])
-      if got["results"][0]{"rows_affected"}.getInt == 0: return        # another thread took it first
+      if got["results"][0]{"rows_affected"}.getInt == 0:
+        # another thread took it first, or this very call was done twice and the answer is the second one's: then it is the waiter's already
+        if c.holderOf(profileId, name) != fw.w.runId: return
       c.finishHandOver(fw.w)
     elif holder == fw.w.runId:
       c.finishHandOver(fw.w)             # it is the waiter's already: only the record and the list are left to do
     else:
       return
 
+const depthSql = "(SELECT COALESCE(SUM(CASE kind WHEN '" & lockKind & "' THEN 1 ELSE -1 END), 0) FROM run_journal WHERE run_id = ? AND kind IN ('" & lockKind & "', '" & unlockKind &
+  "') AND (payload = ? OR substr(payload, 1, ?) = ?))"
+  ## how deep the run holds a name, from its journal: the records of `lock` (their payload is the name, and a tab and the job after it) less the records of `unlock` (the name)
+
+proc depthArgs(runId, name: string): seq[JsonNode] =
+  @[%runId, %name, %(name.len + 1), %(name & "\t")]
+
+proc setDepth(c: var RqClient; runId, profileId, name: string) =
+  ## the depth of the hold is the journal's number (one level at least), written as that number: done twice it changes nothing
+  var row = @[%("UPDATE run_locks SET depth = MAX(1, " & depthSql & ") WHERE profile_id = ? AND name = ? AND run_id = ?")]
+  row.add depthArgs(runId, name)
+  row.add [%profileId, %name, %runId]
+  discard c.execute(%*[row])
+
 proc acquire*(c: var RqClient; runId, profileId, name, key, payload: string; now: int64; jobKey = ""): bool =
   ## true: the lock is the run's now (its record is written); false: the run is on the list and waits, and its record is written when the lock is its.
   ## `jobKey` is the job of the run that asks (the first one, when a job holds it inside a job): the lock can say who holds it
-  let mine = c.execute(%*[["UPDATE run_locks SET depth = depth + 1 WHERE profile_id = ? AND name = ? AND run_id = ?", profileId, name, runId]])
-  if mine["results"][0]{"rows_affected"}.getInt > 0:
-    discard c.appendRow(runId, key, lockKind, payload, "")
+  if c.holderOf(profileId, name) == runId:          # a job inside a job, or the same call again after an answer that was lost
+    c.record(runId, key, lockKind, payload)
+    c.setDepth(runId, profileId, name)
     return true
   # a free lock goes to the one who has waited longest: someone is ahead of this run if the list is not empty
   let ahead = c.firstWaiter(profileId, name)
   if not ahead.found:
     let got = c.execute(%*[["INSERT OR IGNORE INTO run_locks (profile_id, name, run_id, depth, acquired_at, job_key) VALUES (?, ?, ?, 1, ?, ?)", profileId, name, runId, now, jobKey]])
-    if got["results"][0]{"rows_affected"}.getInt > 0:
-      discard c.appendRow(runId, key, lockKind, payload, "")
+    if got["results"][0]{"rows_affected"}.getInt > 0 or c.holderOf(profileId, name) == runId:     # (or the call was done twice, and the answer is the second one's)
+      c.record(runId, key, lockKind, payload)
       return true
   discard c.execute(%*[["INSERT OR IGNORE INTO lock_waiters (run_id, profile_id, name, call_key, payload, since, job_key) VALUES (?, ?, ?, ?, ?, ?, ?)", runId, profileId, name, key, payload, now, jobKey]])
   c.settleName(profileId, name, now)       # the holder may have let go between the look and the entry on the list
   let again = c.query(%*[["SELECT 1 FROM lock_waiters WHERE run_id = ?", runId]])["results"][0]{"values"}
   again == nil or again.len == 0           # the list no longer holds it: the lock came to it in the meantime
 
-proc release*(c: var RqClient; runId, profileId, name: string; now: int64; all = false) =
-  ## one level of the run's hold (all of it with `all`); when nothing is left the lock goes to the first waiter
-  if not all:
-    let up = c.execute(%*[["UPDATE run_locks SET depth = depth - 1 WHERE profile_id = ? AND name = ? AND run_id = ? AND depth > 1", profileId, name, runId]])
-    if up["results"][0]{"rows_affected"}.getInt > 0: return
+proc release*(c: var RqClient; runId, profileId, name, key: string; now: int64) =
+  ## one level of the run's hold, by the call `key` (its record, `unlock`, is written here); when nothing is left the lock goes to the first waiter.
+  ## The same call again changes nothing: the depth is what the journal says, not a count of the calls that came.
+  c.record(runId, key, unlockKind, name)
+  var up = @[%("UPDATE run_locks SET depth = " & depthSql & " WHERE profile_id = ? AND name = ? AND run_id = ? AND " & depthSql & " > 0")]
+  up.add depthArgs(runId, name)
+  up.add [%profileId, %name, %runId]
+  up.add depthArgs(runId, name)
+  var del = @[%("DELETE FROM run_locks WHERE profile_id = ? AND name = ? AND run_id = ? AND " & depthSql & " <= 0")]
+  del.add [%profileId, %name, %runId]
+  del.add depthArgs(runId, name)
+  discard c.execute(%*[up, del], transaction = true)
+  c.settleName(profileId, name, now)     # also when the same call comes again: the hand-over may be what the first one did not finish
+
+proc releaseAll*(c: var RqClient; runId, profileId, name: string; now: int64) =
+  ## the whole of the run's hold: it has ended
   discard c.execute(%*[["DELETE FROM run_locks WHERE profile_id = ? AND name = ? AND run_id = ?", profileId, name, runId]])
   c.settleName(profileId, name, now)
 
@@ -102,7 +142,7 @@ proc releaseRun*(c: var RqClient; runId: string; now: int64) =
   if r != nil:
     for v in r: held.add (v[0].getStr, v[1].getStr)
   discard c.execute(%*[["DELETE FROM lock_waiters WHERE run_id = ?", runId]])
-  for (p, n) in held: c.release(runId, p, n, now, all = true)
+  for (p, n) in held: c.releaseAll(runId, p, n, now)
 
 proc settle*(c: var RqClient; now: int64) =
   ## the sweep: what a run that has ended still holds or waits for is let go, and every name with a list is looked at
