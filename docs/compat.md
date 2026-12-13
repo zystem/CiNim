@@ -8,6 +8,4 @@ Found by reading the code on 2026-10-11 (`grep` for "legacy", "from before", "wi
 
 
 
-Not compatibility but interim, and to be replaced: the script of a run kept as a journal row with `seq = -1` (no store for pipeline bundles yet).
-
 Entries that were deleted are not kept here: `git log -- docs/compat.md` has them.

@@ -24,13 +24,13 @@ tag the run was asked for), `repository`, `trigger_id`, `created_at`, and `link`
 ## How it is sent
 
 The core sends, in the shape of `prstatus.nim` (no module of its own): each beat of the loop of the triggers (every 20 seconds) it looks at the runs of the webhooks that are on and **writes down, once**,
-each event that has happened (a row of `webhook_deliveries`, unique by webhook, run, event and key, so looking again writes nothing; a run seen only when it had ended still gives `run.started` and
+each event that has happened (a row of `outbox` with the topic `webhook`, unique by webhook, run, event and key, so looking again writes nothing; a run seen only when it had ended still gives `run.started` and
 `run.finished`), and sends the rows that are due: `POST` of the body, `Content-Type: application/json`, the headers `X-CiNim-Event` and `X-CiNim-Delivery`, a timeout of 10 seconds.
 
 * **Signature.** A webhook may name a secret of the organisation (`"secret": "NAME"`, the name only, set with `PUT .../secrets/NAME`): the body is then signed, `X-CiNim-Signature: sha256=<HMAC-SHA256 of the body
   under the value>`, as GitHub signs its own. A secret that cannot be had now (the key service does not answer) is not a reason to send unsigned: the delivery waits and is tried again.
 * **A refusal** (any answer but 2xx, no answer) is written down with its reason and tried again after 30 s, then twice as long each time, at most an hour, **8 times in all**; then the row stays for a person
-  to see (`webhook_deliveries.last_error`) and is removed after three days. A receiver that is down never holds a run, and a run does not wait for a delivery.
+  to see (`outbox.last_error`) and is removed after three days. A receiver that is down never holds a run, and a run does not wait for a delivery.
 * **The addresses are the shard's to allow.** The core must not be made to call what is inside the cluster by whoever sets a webhook: only the hosts of `CINIM_WEBHOOK_HOSTS` (chart: `webhooks.allowedHosts`;
   `host` for any port, `host:port` for one; comma separated) are called, over `http` or `https`, with no login in the address. A shard that lists none sends nothing and refuses to make a webhook. An address that
   stopped being allowed is given up at once.
@@ -64,4 +64,4 @@ POST   .../webhooks/{id}:test  a ping, sent at the next beat
 ## Not built
 
 The status of a build in a pull request through this mechanism (the hosts of repositories are told by `prstatus.nim` as before); filters by ref or by state; the payload of GitLab's or GitHub's own format;
-a separate sender (when the load needs one); a view of the deliveries in the UI (the table is `webhook_deliveries`).
+a separate sender (when the load needs one); a view of the deliveries in the UI (the table is `outbox`).
