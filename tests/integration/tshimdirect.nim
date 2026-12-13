@@ -96,10 +96,10 @@ suite "D-61 the shim sends its bytes straight to the storage module":
     let master = coreSecretKey(certs)
     let runId = co.createRun("return 1", org, prof)
     let jobId = newId()
-    discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'job-1', 'RUNNING', ?)", jobId, runId, prof]])
-    discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at, attempt, claimed_at) " &
-      "VALUES (?, ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), runId, jobId, prof,
-      """{"artifacts":{"upload":["dist/**","big/**","bad/**"],"download":["dist","big"]},"cache":[{"key":"deps-1","paths":["node_modules"]}]}""", getTime().toUnix()]])
+    discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'job-1', 'RUNNING', ?)", jobId, runId, prof]])
+    discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at, attempt, claimed_at) " &
+      "VALUES (?, 't1', ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), runId, jobId, prof,
+      """{"artifacts":{"upload":["dist/**","big/**","bad/**"],"download":["dist","big"]},"cache":[{"key":"deps-1","paths":["node_modules"]}]}""", getTime().toUnix() * 1000]])
     discard c.execute(%*[["INSERT OR REPLACE INTO org_storage (tenant_id, purpose, store_name, updated_by, updated_at) VALUES (?, 'artifacts', 'caddy-main', 'test', 1)", org]])
     discard c.execute(%*[["INSERT OR REPLACE INTO org_storage (tenant_id, purpose, store_name, updated_by, updated_at) VALUES (?, 'caches', 'caddy-main', 'test', 1)", org]])
     configureStorage("http://127.0.0.1:" & $modulePort, secret1, "001", "http://127.0.0.1:" & $shimPort)

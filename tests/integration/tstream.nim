@@ -15,9 +15,9 @@ requireFreePorts("tstream", [port])      # a port that something holds is anothe
 
 proc addStep(c: var RqClient; runId, profileId: string; ordinal: int) =
   let jobId = newId()
-  discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, ?, 'RUNNING', ?)", jobId, runId, "j" & $ordinal, profileId]])
-  discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) " &
-    "VALUES (?, ?, ?, ?, 'sh', 'PENDING', ?, 'alpine', 'true', '', ?)", newId(), runId, jobId, ordinal, profileId, $ordinal]])
+  discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, ?, 'RUNNING', ?)", jobId, runId, "j" & $ordinal, profileId]])
+  discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) " &
+    "VALUES (?, 't1', ?, ?, ?, 'sh', 'PENDING', ?, 'alpine', 'true', '', ?)", newId(), runId, jobId, ordinal, profileId, $ordinal]])
 
 proc report(session, ns: string; slots: int; ack = 0'u64; id = 1'u64): StreamFrame =
   frame(session, "controller.report", encodeReport(PollRequest(header: Header(protocol: 1), session_id: session, namespace: ns,
@@ -174,13 +174,13 @@ suite "RUN-016 the push channel":
       kickProfile(o.profile)
       let pushed = old.nextStarts()
       check pushed.isSome and pushed.get.starts == @[r]            # the step is claimed for the old controller
-      check c.query(%*[["SELECT state, controller_id FROM steps WHERE run_id = ?", r]])["results"][0]["values"][0][0].getStr == "STARTING"
+      check c.query(%*[["SELECT s.state, a.controller_id FROM steps s JOIN step_attempts a ON a.run_id = s.run_id AND a.ordinal = s.ordinal AND a.attempt = s.attempt WHERE s.run_id = ?", r]])["results"][0]["values"][0][0].getStr == "STARTING"
       old.close()                                                  # the controller is replaced before it acknowledged anything
       var fresh = connectStream(serverAddr, certs)
       check fresh.sendFrame(report("s-new-" & sfx, o.ns, 10))
       let again = fresh.nextStarts()
       check again.isSome and again.get.starts == @[r]              # the step was taken back from the old session and pushed to the new one
-      let now = c.query(%*[["SELECT state, controller_id FROM steps WHERE run_id = ?", r]])["results"][0]["values"][0]
+      let now = c.query(%*[["SELECT s.state, a.controller_id FROM steps s JOIN step_attempts a ON a.run_id = s.run_id AND a.ordinal = s.ordinal AND a.attempt = s.attempt WHERE s.run_id = ?", r]])["results"][0]["values"][0]
       check now[0].getStr == "STARTING" and now[1].getStr == "s-new-" & sfx
       fresh.close()
     test "a frame from a session the core does not know is answered with resync":

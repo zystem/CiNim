@@ -2,7 +2,7 @@
 ## the ID token checked, the account made or refused, the roles that the groups give put on it. Needs CINIM_RQLITE_URL.
 import std/[unittest, json, os, strutils, times, tables, sequtils, asynchttpserver, asyncdispatch, locks, base64, uri]
 import common/rqlite
-import core/[schema, apiauth, secretvault, kekprovider, oidc]
+import core/[schema, apiauth, secretvault, kekprovider, oidc, loginmem]
 import ../support/testkek
 import ../support/freeport
 
@@ -108,8 +108,8 @@ suite "D-102 the login":
       var params = initTable[string, string]()
       for k, v in decodeQuery(began.url.split('?')[1]): params[k] = v
       check params["code_challenge_method"] == "S256" and params["scope"] == "openid profile email" and params["state"].len == 32 and params["nonce"].len == 32
-      let kept = c.query(%*[["SELECT verifier, nonce FROM oidc_pending WHERE state = ?", params["state"]]])["results"][0]["values"][0]
-      check challengeOf(kept[0].getStr) == params["code_challenge"] and kept[1].getStr == params["nonce"] and kept[0].getStr.len == 64
+      let kept = oidcTake(params["state"], now)          # the login under way is in the memory of the core
+      check kept.found and challengeOf(kept.verifier) == params["code_challenge"] and kept.nonce == params["nonce"] and kept.verifier.len == 64
     test "the first login makes the account (auto_create), with the roles of the groups; the code goes to the token endpoint with the secret and the verifier":
       withLock lock:
         claims = idClaims("ann")

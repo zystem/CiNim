@@ -43,14 +43,15 @@ suite "D-111 webhooks":
     proc run(group = ""; tenant = org): string = co.createRun("return 1", tenant, profile, groupId = group)
     proc setState(r, state: string) = discard c.execute(%*[["UPDATE runs SET state = ?, fail_code = ?, fail_message = ? WHERE id = ?", state, (if state == "FAILED": "script_error" else: ""), (if state == "FAILED": "tests failed" else: ""), r]])
     proc failStep(r: string; ordinal, code: int) =
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, queued_at, exit_code, termination, attempt) VALUES (?, ?, 'j', ?, 'sh', 'FAILED', ?, 'alpine', 'false', '0', ?, 'timeout', 1)",
-                            newId(), r, ordinal, profile, code]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, created_at, attempt) VALUES (?, 't1', ?, 'j', ?, 'sh', 'FAILED', ?, 'alpine', 'false', 0, 1)",
+                            newId(), r, ordinal, profile],
+                            ["INSERT INTO step_attempts (run_id, ordinal, attempt, tenant_id, exit_code, termination) VALUES (?, ?, 1, 't1', ?, 'timeout')", r, ordinal, code]])
     proc rowsOf(w: WebhookRow): seq[tuple[run, event, key: string; sent: bool]] =
-      let v = c.query(%*[["SELECT run_id, event, ekey, sent_at FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at, event, ekey", w.id]])["results"][0]{"values"}
+      let v = c.query(%*[["SELECT json_extract(payload, '$.run_id'), json_extract(payload, '$.event'), key, sent_at FROM outbox WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ? ORDER BY created_at, key", w.id]])["results"][0]{"values"}
       if v != nil:
-        for x in v: result.add (x[0].getStr, x[1].getStr, x[2].getStr, x[3].getInt > 0)
+        for x in v: result.add (x[0].getStr, x[1].getStr, x[2].getStr.split('|')[^1], x[3].getInt > 0)
     proc bodyOf(w: WebhookRow; event: string): JsonNode =
-      parseJson(c.query(%*[["SELECT body FROM webhook_deliveries WHERE webhook_id = ? AND event = ? ORDER BY created_at LIMIT 1", w.id, event]])["results"][0]{"values"}[0][0].getStr)
+      parseJson(c.query(%*[["SELECT json_extract(payload, '$.body') FROM outbox WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ? AND json_extract(payload, '$.event') = ? ORDER BY created_at LIMIT 1", w.id, event]])["results"][0]{"values"}[0][0].getStr)
     proc secretNone(w: WebhookRow): string {.gcsafe.} = ""
     proc secretKey(w: WebhookRow): string {.gcsafe.} = "s3cret"
 
@@ -111,7 +112,7 @@ suite "D-111 webhooks":
       discard c.queueEvents(getTime().toUnix(), "")
       check rowsOf(w).len == 2 and rowsOf(w).allIt(it.event == "step.failed")
       check c.queueEvents(getTime().toUnix(), "") == 0
-      let steps = c.query(%*[["SELECT body FROM webhook_deliveries WHERE webhook_id = ? ORDER BY ekey", w.id]])["results"][0]["values"].mapIt(parseJson(it[0].getStr))
+      let steps = c.query(%*[["SELECT json_extract(payload, '$.body') FROM outbox WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ? ORDER BY key", w.id]])["results"][0]["values"].mapIt(parseJson(it[0].getStr))
       check steps[0]["step"]["job_id"].getStr == "0v" and steps[0]["step"]["step_id"].getStr == "0004" and steps[0]["step"]["exit_code"].getInt == 124
       failStep(r, 28311558, 2)                                                           # one more later: one more event
       check c.queueEvents(getTime().toUnix(), "") == 1
@@ -198,7 +199,7 @@ suite "D-111 webhooks":
       posted = @[]
       check c.deliverDue(t, fakePost, allowed, secretNone) == 0 and posted.len == 1
       check c.deliverDue(t + 5, fakePost, allowed, secretNone) == 0 and posted.len == 1        # too soon: not asked again
-      let d = c.query(%*[["SELECT attempts, next_at, last_error FROM webhook_deliveries WHERE webhook_id = ?", w.id]])["results"][0]["values"][0]
+      let d = c.query(%*[["SELECT attempts, next_at / 1000, last_error FROM outbox WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ?", w.id]])["results"][0]["values"][0]
       check d[0].getInt == 1 and d[1].getBiggestInt >= t + 30 and "503" in d[2].getStr
       for i in 1 ..< maxAttempts:
         t += 4000
@@ -218,7 +219,7 @@ suite "D-111 webhooks":
       discard c.queueEvents(getTime().toUnix(), "")
       posted = @[]
       check c.deliverDue(getTime().toUnix(), fakePost, @["another.host"], secretNone) == 0 and posted.len == 0
-      let d = c.query(%*[["SELECT attempts, last_error FROM webhook_deliveries WHERE webhook_id = ?", w.id]])["results"][0]["values"][0]
+      let d = c.query(%*[["SELECT attempts, last_error FROM outbox WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ?", w.id]])["results"][0]["values"][0]
       check d[0].getInt == maxAttempts and "allow" in d[1].getStr
       discard c.deleteWebhook(org, w.id)
 
@@ -234,7 +235,7 @@ suite "D-111 webhooks":
       posted = @[]
       check c.deliverDue(getTime().toUnix(), fakePost, allowed, secretNone) == 0 and posted.len == 0
       check c.deleteWebhook(org, w.id)
-      check c.query(%*[["SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ?", w.id]])["results"][0]["values"][0][0].getInt == 0
+      check c.query(%*[["SELECT count(*) FROM outbox WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ?", w.id]])["results"][0]["values"][0][0].getInt == 0
 
     test "a ping, which a person asks for to see that the address answers, is a row that is sent at once":
       fresh()
@@ -252,7 +253,7 @@ suite "D-111 webhooks":
       let r = run()
       setState(r, "OK")
       discard c.queueEvents(getTime().toUnix(), "")
-      discard c.execute(%*[["UPDATE webhook_deliveries SET created_at = created_at - 10 * 86400, sent_at = 1 WHERE webhook_id = ?", w.id]])
+      discard c.execute(%*[["UPDATE outbox SET created_at = created_at - 10 * 86400000, sent_at = 1 WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ?", w.id]])
       check c.pruneDeliveries(getTime().toUnix()) >= 1
       check rowsOf(w).len == 0
       discard c.deleteWebhook(org, w.id)

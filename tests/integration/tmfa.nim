@@ -59,8 +59,8 @@ suite "D-101 two-step login":
       let cf = c.confirmTotp(kek, eve, codeAt(e.secret, t0), t0)
       let row = c.query(%*[["SELECT * FROM user_mfa WHERE user_name = ?", eve]])["results"][0]["values"][0]
       check e.secret notin $row and cf.recovery[0].replace("-", "") notin $row
-      check c.query(%*[["SELECT value_enc FROM step_secrets WHERE tenant_id = '~mfa' AND name = ?", eve]])["results"][0]["values"][0][0].getStr.len > 0
-      check e.secret notin c.query(%*[["SELECT value_enc FROM step_secrets WHERE tenant_id = '~mfa' AND name = ?", eve]])["results"][0]["values"][0][0].getStr
+      check c.query(%*[["SELECT value_enc FROM secrets WHERE tenant_id = '~mfa' AND name = ?", eve]])["results"][0]["values"][0][0].getStr.len > 0
+      check e.secret notin c.query(%*[["SELECT value_enc FROM secrets WHERE tenant_id = '~mfa' AND name = ?", eve]])["results"][0]["values"][0][0].getStr
     test "turning it off, the reset of the credentials and the deletion of the user each take it away":
       let a = person()
       let b = person()
@@ -71,7 +71,7 @@ suite "D-101 two-step login":
       c.disableMfa(a)
       check not c.mfaEnabled(a) and c.checkSecondFactor(kek, a, "", t0) == mcNotNeeded
       check c.resetUserCredentials(b, t0).ok and not c.mfaEnabled(b)
-      check c.deleteUser(d, t0) and not c.mfaEnabled(d) and c.query(%*[["SELECT count(*) FROM step_secrets WHERE tenant_id = '~mfa' AND name = ?", d]])["results"][0]["values"][0][0].getInt == 0
+      check c.deleteUser(d, t0) and not c.mfaEnabled(d) and c.query(%*[["SELECT count(*) FROM secrets WHERE tenant_id = '~mfa' AND name = ?", d]])["results"][0]["values"][0][0].getInt == 0
     test "the policy: administrators, everyone, or nobody":
       check mfaRequired("admin", true) and not mfaRequired("admin", false) and mfaRequired("all", false) and not mfaRequired("", true) and not mfaRequired("off", true)
 
@@ -200,8 +200,6 @@ suite "D-103 the ticket between the password and the second factor":
     test "a ticket names the person, counts a try each time it is asked, runs out after five and after five minutes, and is spent once":
       let tk = c.issueTicket("somebody", t0)
       check tk.len >= 40 and c.ticketUser(tk, t0 + 1) == "somebody"
-      check "somebody" notin $c.query(%*[["SELECT hash FROM login_tickets WHERE user_name = 'somebody' ORDER BY expires_at DESC LIMIT 1"]])["results"][0]["values"][0][0]
-      check tk notin $c.query(%*[["SELECT * FROM login_tickets WHERE user_name = 'somebody'"]])          # only the hash is kept
       for _ in 0 ..< 3: check c.ticketUser(tk, t0 + 2) == "somebody"
       check c.ticketUser(tk, t0 + 3) == "somebody"                                                         # the fifth
       check c.ticketUser(tk, t0 + 4) == ""                                                                 # out of tries

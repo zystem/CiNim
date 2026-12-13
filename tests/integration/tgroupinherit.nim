@@ -64,9 +64,9 @@ suite "settings of a group are inherited down the tree":
       check c.defaultRef(p.id) == "trunk" and c.defaultRef(q.id) == "trunk" and c.defaultRef(other.id) == "main"
       c.setDefaultRef(p.id, "develop")
       check c.defaultRef(p.id) == "develop" and c.defaultRef(q.id) == "trunk"
-      discard c.execute(%*[["UPDATE groups SET status_target = ? WHERE id = ?", """{"provider":"github"}""", top]])
+      discard c.execute(%*[["UPDATE group_policy SET status_target = ? WHERE group_id = ?", """{"provider":"github"}""", top]])
       check c.nearestValue(p.id, "status_target") == """{"provider":"github"}""" and c.nearestValue(other.id, "status_target") == ""
-      discard c.execute(%*[["UPDATE groups SET status_target = ? WHERE id = ?", """{"provider":"gitlab"}""", p.id]])
+      discard c.execute(%*[["UPDATE group_policy SET status_target = ? WHERE group_id = ?", """{"provider":"gitlab"}""", p.id]])
       check c.nearestValue(p.id, "status_target") == """{"provider":"gitlab"}""" and c.nearestValue(q.id, "status_target") == """{"provider":"github"}"""
     test "where a value comes from: the groups that set it, nearest last; the organisation sets none":
       let src = c.settingSources(p.id)

@@ -16,15 +16,15 @@ suite "RUN-006 cancelling a run":
     let co = Core(rqliteUrl: url, profileId: defaultProfile, namespace: "cinim-default-ns")
     proc addStep(run: string; ordinal: int; state: string) =
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, ?, 'RUNNING', ?)", jobId, run, "j" & $ordinal, defaultProfile]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) " &
-        "VALUES (?, ?, ?, ?, 'sh', ?, ?, 'alpine', 'true', '', '1')", newId(), run, jobId, ordinal, state, defaultProfile]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, ?, 'RUNNING', ?)", jobId, run, "j" & $ordinal, defaultProfile]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) " &
+        "VALUES (?, 't1', ?, ?, ?, 'sh', ?, ?, 'alpine', 'true', '', '1')", newId(), run, jobId, ordinal, state, defaultProfile]])
     proc stepState(run: string; ordinal: int): string =
       c.query(%*[["SELECT state FROM steps WHERE run_id = ? AND ordinal = ?", run, ordinal]])["results"][0]["values"][0][0].getStr
     proc runState(run: string): string =
       c.query(%*[["SELECT state FROM runs WHERE id = ?", run]])["results"][0]["values"][0][0].getStr
     proc leaseUntil(run: string): int64 =
-      c.query(%*[["SELECT lease_until FROM runs WHERE id = ?", run]])["results"][0]["values"][0][0].getBiggestInt
+      c.query(%*[["SELECT lease_until / 1000 FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getBiggestInt
     proc podOf(run: string; ordinal: int): PodInfo =
       PodInfo(step: StepRef(run_id: run, seq: uint32(ordinal), attempt: 1))
 
@@ -34,7 +34,7 @@ suite "RUN-006 cancelling a run":
       addStep(r, 1, "RUNNING")
       addStep(r, 2, "STARTING")
       addStep(r, 3, "PENDING")
-      discard c.execute(%*[["UPDATE runs SET lease_until = ? WHERE id = ?", getTime().toUnix() + 60, r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = ? WHERE run_id = ?", (getTime().toUnix() + 60) * 1000, r]])
       let done = c.abortRun(r, getTime().toUnix())
       check done.outcome == coAborted and done.state == "ABORTED"
       check runState(r) == "ABORTED" and leaseUntil(r) == 0

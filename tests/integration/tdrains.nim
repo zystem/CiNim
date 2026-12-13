@@ -28,9 +28,9 @@ suite "DAT-003 the drain of a step's leavings":
     proc runWithStep(opts: string): string =
       let r = co.createRun("return 1", org, prof)
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'job-1', 'RUNNING', ?)", jobId, r, prof]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at, attempt, claimed_at) " &
-        "VALUES (?, ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), r, jobId, prof, opts, now()]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'job-1', 'RUNNING', ?)", jobId, r, prof]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at, attempt, claimed_at) " &
+        "VALUES (?, 't1', ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), r, jobId, prof, opts, now() * 1000]])
       r
     proc poll(transitions: seq[PodTransition] = @[]; drained: seq[StepDrained] = @[]; released: seq[string] = @[]; push = false): PollResponse =
       handlePoll(c, defaultProfile, "master", PollRequest(session_id: "jc-d-" & sfx, namespace: ns, free_pod_slots: 0, transitions: transitions, steps_drained: drained, storage_released: released), push = push)

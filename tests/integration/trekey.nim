@@ -74,6 +74,6 @@ suite "D-80 the master key moves to another":
       check not r.ok and r.retry and r.moved == 0
       check readable(old, 0) and readable(old, 1) and readable(old, 2) and c.ensureKeyCheck(old).ok
     test "teardown":
-      for t in tenants: discard c.execute(%*[["DELETE FROM org_keys WHERE tenant_id = ?", t], ["DELETE FROM step_secrets WHERE tenant_id = ?", t]])
+      for t in tenants: discard c.execute(%*[["DELETE FROM org_keys WHERE tenant_id = ?", t], ["DELETE FROM secrets WHERE tenant_id = ?", t]])
       discard c.execute(%*[["DELETE FROM vault_meta WHERE key = 'kek_check'"]])
       if checkBefore.len > 0: discard c.execute(%*[["INSERT OR IGNORE INTO vault_meta (key, value) VALUES ('kek_check', ?)", checkBefore]])

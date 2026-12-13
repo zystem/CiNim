@@ -146,7 +146,7 @@ suite "D-114 registries given to the steps that push":
       proc call(kind, payload: string; key = ""; numbered = false): ExecutorResponse =
         var tok = takeRunLease(c, "master", run, "test")
         if tok.len == 0:
-          tok = leaseToken("master", run, c.query(%*[["SELECT lease_attempt FROM runs WHERE id = ?", run]])["results"][0]["values"][0][0].getInt)
+          tok = leaseToken("master", run, c.query(%*[["SELECT lease_attempt FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getInt)
         inc next
         handleCall(c, co, HostCall(run_id: run, lease_token: tok, seq: next, kind: kind, key: key, numbered: numbered, step_no: uint32(next), payload: cast[seq[byte]](payload)), "master")
       proc ok(r: ExecutorResponse): bool = r.body.kind == ExecutorResponseBodyKind.result

@@ -28,8 +28,8 @@ suite "NFR-001 createRun under what rqlite's forwarding does to a call":
       "relay-" & sfx & "-" & $n
     proc madeFor(t: string): seq[Made] =
       ## every run of the tenant, read straight from rqlite (not through the relay), with the number of script rows it has and the script
-      let rows = c.query(%*[["SELECT r.id, r.state, (SELECT count(*) FROM run_journal j WHERE j.run_id = r.id AND j.seq = -1), " &
-        "COALESCE((SELECT payload FROM run_journal j WHERE j.run_id = r.id AND j.seq = -1), '') FROM runs r WHERE r.tenant_id = ? ORDER BY r.id", t]])["results"][0]{"values"}
+      let rows = c.query(%*[["SELECT r.id, r.state, (SELECT count(*) FROM bundles b WHERE b.digest = r.bundle_digest) + (SELECT count(*) FROM run_live l WHERE l.run_id = r.id) - 1, " &
+        "COALESCE((SELECT source FROM bundles b WHERE b.digest = r.bundle_digest), '') FROM runs r WHERE r.tenant_id = ? ORDER BY r.id", t]])["results"][0]{"values"}
       if rows != nil:
         for v in rows: result.add (v[0].getStr, v[1].getStr, v[2].getInt, v[3].getStr)
     proc tryCreate(t, script: string): tuple[id, error: string] =
@@ -44,7 +44,7 @@ suite "NFR-001 createRun under what rqlite's forwarding does to a call":
       check madeFor(t) == @[(r.id, "QUEUED", 1, "return 'plain'")]
 
     test "NFR-001 a call applied twice answers what is true: the run is made, once, with its one script":
-      for part in [" INTO runs (", " INTO run_journal ("]:
+      for part in [" INTO runs (", " INTO run_live ("]:
         setRelay(url, rmTwice, part)
         let t = tenant()
         let r = tryCreate(t, "return 'twice'")
@@ -65,7 +65,7 @@ suite "NFR-001 createRun under what rqlite's forwarding does to a call":
         check m.script == "return 'lost'"
 
     test "NFR-001 a call refused between the run and its script leaves no run, not a run with no script":
-      setRelay(url, rmRefuse, " INTO run_journal (")
+      setRelay(url, rmRefuse, " INTO run_live (")
       let t = tenant()
       let r = tryCreate(t, "return 'refused'")
       check matchedCount() >= 1

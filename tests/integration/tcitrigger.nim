@@ -40,7 +40,7 @@ suite "D-93 D-95 ci.trigger":
     proc parentRun(actor: string): string =
       co.createRun("return 1", org, prof, @[], groupId = app, source = Source(repository: "https://example.test/app.git", commit: "b".repeat(40), path: ".ci/pipeline.lua", refName: "main"), actor = actor)
     proc rowOf(id: string): JsonNode = co.getRun(id)
-    proc pendingOf(id: string): int = c.query(%*[["SELECT script_pending FROM runs WHERE id = ?", id]])["results"][0]["values"][0][0].getInt
+    proc pendingOf(id: string): int = c.query(%*[["SELECT script_pending FROM run_live WHERE run_id = ?", id]])["results"][0]["values"][0][0].getInt
 
     test "a pipeline of this repository: a run of its own at the same commit and ref, started by the same person, not led until its script is read":
       reset()
@@ -52,7 +52,7 @@ suite "D-93 D-95 ci.trigger":
       check r["state"].getStr == "QUEUED" and r["source"]["commit"].getStr == "b".repeat(40) and r["source"]["ref"].getStr == "main" and r["source"]["path"].getStr == ".ci/deploy.lua"
       check r["started_by"].getStr == "user:" & boss and r["project"].getStr == "ci/app" and r["trusted"].getBool == false
       check pendingOf(made.id) == 1 and c.takeRunLease("m", made.id, "o") == ""            # no script yet: nobody leads it
-      discard c.execute(%*[["UPDATE runs SET script_pending = 0 WHERE id = ?", made.id]])
+      discard c.execute(%*[["UPDATE run_live SET script_pending = 0 WHERE run_id = ?", made.id]])
       check c.takeRunLease("m", made.id, "o").len > 0 and rowOf(made.id)["state"].getStr == "RUNNING"
     test "the same call again (a replay) is the same run, another call is another":
       reset()

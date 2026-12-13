@@ -18,9 +18,10 @@ suite "PIP-015 running again only what failed":
     proc now(): int64 = getTime().toUnix()
     proc addStep(run: string; ordinal: int; state: string; exit = 0) =
       let jobId = newId()
-      discard c.execute(%*[["INSERT OR IGNORE INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, ?, 'RUNNING', ?)", jobId, run, "job-" & $(ordinal + 1), defaultProfile]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at, exit_code, finished_at) " &
-        "VALUES (?, ?, (SELECT id FROM jobs WHERE run_id = ? AND key = ?), ?, 'sh', ?, ?, 'alpine', ?, '', '1', ?, '1')", newId(), run, run, "job-" & $(ordinal + 1), ordinal, state, defaultProfile, "cmd" & $ordinal, exit]])
+      discard c.execute(%*[["INSERT OR IGNORE INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, ?, 'RUNNING', ?)", jobId, run, "job-" & $(ordinal + 1), defaultProfile]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at, finished_at) " &
+        "VALUES (?, 't1', ?, (SELECT id FROM jobs WHERE run_id = ? AND key = ?), ?, 'sh', ?, ?, 'alpine', ?, '', 1, 1)", newId(), run, run, "job-" & $(ordinal + 1), ordinal, state, defaultProfile, "cmd" & $ordinal],
+        ["INSERT INTO step_attempts (run_id, ordinal, attempt, tenant_id, exit_code) VALUES (?, ?, 1, 't1', ?)", run, ordinal, exit]])
     proc payloadOf(ordinal: int): string = "job-" & $(ordinal + 1) & "\talpine\t\t\tcmd" & $ordinal
     proc journalStep(run: string; ordinal: int; exit: int; key = "") =
       discard c.appendRow(run, (if key.len > 0: key else: "s" & $ordinal), "job_sh", payloadOf(ordinal), $exit & "\n")

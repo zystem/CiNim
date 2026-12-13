@@ -31,7 +31,7 @@ suite "PIP-014 locks of jobs":
       inc unlocks
       "unlock#" & $unlocks
     proc leaseUntil(run: string): int64 =
-      c.query(%*[["SELECT lease_until FROM runs WHERE id = ?", run]])["results"][0]["values"][0][0].getBiggestInt
+      c.query(%*[["SELECT lease_until / 1000 FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getBiggestInt
     proc setState(run, state: string) = discard c.execute(%*[["UPDATE runs SET state = ? WHERE id = ?", state, run]])
     proc waiters(name: string): int =
       c.query(%*[["SELECT count(*) FROM lock_waiters WHERE name = ?", name]])["results"][0]["values"][0][0].getInt
