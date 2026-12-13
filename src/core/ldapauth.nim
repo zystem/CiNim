@@ -67,7 +67,7 @@ func fill(pattern, uid, uidAttr, dn: string): string =
 proc serverOf(v: JsonNode): LdapServer =
   LdapServer(id: v[0].getStr, tenantId: v[1].getStr, slug: v[2].getStr, name: v[3].getStr, priority: v[4].getBiggestInt, url: v[5].getStr, startTls: v[6].getInt > 0,
              caPem: v[7].getStr, bindDn: v[8].getStr, bindSecretEnc: v[9].getStr, userBase: v[10].getStr, userFilter: v[11].getStr, uidAttr: v[12].getStr,
-             groupBase: v[13].getStr, groupFilter: v[14].getStr, groupAttr: v[15].getStr, enabled: v[16].getInt > 0, lastSyncAt: v[17].getBiggestInt, lastSyncResult: v[18].getStr, autoCreate: v[19].getInt > 0, tlsInsecure: v[20].getInt > 0)
+             groupBase: v[13].getStr, groupFilter: v[14].getStr, groupAttr: v[15].getStr, enabled: v[16].getInt > 0, lastSyncAt: v[17].getBiggestInt div 1000, lastSyncResult: v[18].getStr, autoCreate: v[19].getInt > 0, tlsInsecure: v[20].getInt > 0)
 
 const serverColumns = "s.id, s.tenant_id, o.slug, s.name, s.priority, s.url, s.start_tls, s.ca_pem, s.bind_dn, s.bind_secret_enc, s.user_base, s.user_filter, s.uid_attr, " &
                       "s.group_base, s.group_filter, s.group_attr, s.enabled, s.last_sync_at, s.last_sync_result, s.auto_create, s.tls_insecure"
@@ -178,7 +178,7 @@ proc putServer*(c: var RqClient; kek: KekProvider; vaultReady: bool; tenantId, n
     "bind_dn = excluded.bind_dn, bind_secret_enc = excluded.bind_secret_enc, user_base = excluded.user_base, user_filter = excluded.user_filter, uid_attr = excluded.uid_attr, " &
     "group_base = excluded.group_base, group_filter = excluded.group_filter, group_attr = excluded.group_attr, enabled = excluded.enabled, auto_create = excluded.auto_create, tls_insecure = excluded.tls_insecure",
     s.id, tenantId, name, s.priority, s.url, (if s.startTls: 1 else: 0), s.caPem, s.bindDn, s.bindSecretEnc, s.userBase, s.userFilter, s.uidAttr, s.groupBase, s.groupFilter, s.groupAttr,
-    (if s.enabled: 1 else: 0), (if s.autoCreate: 1 else: 0), (if s.tlsInsecure: 1 else: 0), now]])
+    (if s.enabled: 1 else: 0), (if s.autoCreate: 1 else: 0), (if s.tlsInsecure: 1 else: 0), now * 1000]])
   for w in s.warningsOf: stderr.writeLine "core: WARNING - the directory " & name & " (" & s.url & "): " & w
   ("", 0, not have.found)
 
@@ -218,7 +218,7 @@ proc addMapping*(c: var RqClient; tenantId, directory, groupDn, role: string; no
   let have = c.query(%*[["SELECT id FROM ldap_group_map WHERE tenant_id = ? AND server_id = ? AND group_dn = ? AND role = ?", tenantId, serverId, norm, role]])["results"][0]{"values"}
   if have != nil and have.len > 0: return ("", 0, have[0][0].getStr)
   let id = newId()
-  discard c.execute(%*[["INSERT INTO ldap_group_map (id, tenant_id, server_id, group_dn, role, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, tenantId, serverId, norm, role, now]])
+  discard c.execute(%*[["INSERT INTO ldap_group_map (id, tenant_id, server_id, group_dn, role, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, tenantId, serverId, norm, role, now * 1000]])
   ("", 0, id)
 
 proc deleteMapping*(c: var RqClient; tenantId, id: string): bool =
@@ -295,7 +295,7 @@ proc syncTeams(c: var RqClient; user, serverId: string; want: seq[string]): int 
       inc result
   for t in want:
     if t notin current:
-      stmts.add %*["INSERT OR IGNORE INTO team_members (team_id, user_name, source) VALUES (?, ?, ?)", t, user, src]
+      stmts.add %*["INSERT OR IGNORE INTO team_members (team_id, tenant_id, user_name, source) SELECT id, tenant_id, ?, ? FROM teams WHERE id = ?", user, src, t]
       inc result
   if stmts.len > 0: discard c.execute(stmts, transaction = true)
 
@@ -372,7 +372,7 @@ proc ldapLogin*(c: var RqClient; kek: KekProvider; vaultReady: bool; slug, uidGi
       if roles.len == 0 and teams.len == 0 and isNew:
         return LdapLogin(outcome: loNoRole, user: name, detail: s.name & ": no group of " & name & " gives a role here")
       discard c.execute(%*[["INSERT INTO users (name, password_hash, created_at, disabled, must_change, source, dn) VALUES (?, '', ?, 0, 0, ?, ?) " &
-        "ON CONFLICT(name) DO UPDATE SET disabled = CASE WHEN users.disabled = 1 THEN 1 ELSE 0 END, dn = excluded.dn WHERE users.source = excluded.source", name, now, sourceOf(s.id), who.dn]])
+        "ON CONFLICT(name) DO UPDATE SET disabled = CASE WHEN users.disabled = 1 THEN 1 ELSE 0 END, dn = excluded.dn WHERE users.source = excluded.source", name, now * 1000, sourceOf(s.id), who.dn]])
       discard c.syncBindings(name, s.id, slug, roles)
       discard c.syncTeams(name, s.id, teams)
       # the account is let in if it has a role at all: from the groups, or one given by hand
@@ -424,7 +424,7 @@ proc makeAccount*(c: var RqClient; kek: KekProvider; vaultReady: bool; tenantId,
       let groups = service.groupsOf(s, uid, who.dn, who.entry)
       let roles = c.rolesFor(s, groups)
       discard c.execute(%*[["INSERT INTO users (name, password_hash, created_at, disabled, must_change, source, dn) VALUES (?, '', ?, 0, 0, ?, ?) " &
-        "ON CONFLICT(name) DO UPDATE SET disabled = CASE WHEN users.disabled = 1 THEN 1 ELSE 0 END, dn = excluded.dn WHERE users.source = excluded.source", name, now, sourceOf(s.id), who.dn]])
+        "ON CONFLICT(name) DO UPDATE SET disabled = CASE WHEN users.disabled = 1 THEN 1 ELSE 0 END, dn = excluded.dn WHERE users.source = excluded.source", name, now * 1000, sourceOf(s.id), who.dn]])
       discard c.syncBindings(name, s.id, slug, roles)
       discard c.syncTeams(name, s.id, c.teamsFor(s, groups))
       let outcome = if have: aoExists else: aoMade
@@ -445,7 +445,7 @@ proc removeAccount*(c: var RqClient; tenantId, slug, loginGiven: string): bool =
   if v == nil or v.len == 0 or v[0][0].getStr notin sources: return false
   let now = getTime().toUnix()
   discard c.execute(%*[
-    ["UPDATE api_tokens SET revoked_at = ? WHERE scope = ? AND revoked_at = 0", now, "user:" & name],
+    ["UPDATE api_tokens SET revoked_at = ? WHERE scope = ? AND revoked_at = 0", now * 1000, "user:" & name],
     ["DELETE FROM role_bindings WHERE user_name = ?", name],
     ["DELETE FROM team_members WHERE user_name = ?", name],
     ["DELETE FROM users WHERE name = ?", name]], transaction = true)
@@ -534,7 +534,7 @@ proc syncServer*(c: var RqClient; kek: KekProvider; vaultReady: bool; s: LdapSer
   finally:
     if service != nil: service.close()
   let text = if result.error.len > 0: "failed: " & result.error else: "ok: " & $result.checked & " accounts, " & $result.switchedOff & " switched off, " & $result.switchedOn & " switched on, " & $result.changed & " roles changed"
-  discard c.execute(%*[["UPDATE ldap_servers SET last_sync_at = ?, last_sync_result = ? WHERE id = ?", now, text.substr(0, 300), s.id]])
+  discard c.execute(%*[["UPDATE ldap_servers SET last_sync_at = ?, last_sync_result = ? WHERE id = ?", now * 1000, text.substr(0, 300), s.id]])
   if result.error.len == 0 and (result.switchedOff > 0 or result.changed > 0 or result.switchedOn > 0):
     c.record(now, "ldap-sync", "ldap.sync", s.slug & "/" & s.name, "ok", text)
 

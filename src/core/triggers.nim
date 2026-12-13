@@ -14,7 +14,7 @@
 import std/[json, strutils, times, atomics, os, tables]
 import health
 import ../common/[rqlite, states, cron, ctrlauth, luaapi]
-import auditexport, prstatus, webhooks, workkick, schema, scheduler, runparams, orgrules, apiauth, groups, preflight, projectpolicy
+import bundles, auditexport, prstatus, webhooks, workkick, schema, scheduler, runparams, orgrules, apiauth, groups, preflight, projectpolicy
 from ../common/scriptsource import Source, defaultPath, validRepository, validRef, validPath
 
 const
@@ -126,9 +126,9 @@ const columns = "t.id, t.tenant_id, o.slug, t.name, t.kind, t.schedule, t.secret
 proc rowOf(v: JsonNode): TriggerRow =
   TriggerRow(id: v[0].getStr, tenantId: v[1].getStr, slug: v[2].getStr, name: v[3].getStr, kind: v[4].getStr, schedule: v[5].getStr,
              secretHash: v[6].getStr, groupId: v[7].getStr, groupPath: v[16].getStr, script: v[8].getStr, concurrency: v[9].getStr, lastRunId: v[10].getStr,
-             lastResult: v[11].getStr, params: fromJson(v[12].getStr), enabled: v[13].getInt > 0, createdAt: v[14].getBiggestInt,
-             lastFiredAt: v[15].getBiggestInt, repository: v[17].getStr, ref0: v[18].getStr, scriptPath: v[19].getStr,
-             seenCommit: v[20].getStr, lastCheckedAt: v[21].getBiggestInt)
+             lastResult: v[11].getStr, params: fromJson(v[12].getStr), enabled: v[13].getInt > 0, createdAt: v[14].getBiggestInt div 1000,
+             lastFiredAt: v[15].getBiggestInt div 1000, repository: v[17].getStr, ref0: v[18].getStr, scriptPath: v[19].getStr,
+             seenCommit: v[20].getStr, lastCheckedAt: v[21].getBiggestInt div 1000)
 
 proc view*(t: TriggerRow): JsonNode =
   ## what the API shows; never the secret or its hash
@@ -195,7 +195,7 @@ proc createTrigger*(c: var RqClient; tenantId: string; s: TriggerSpec; now: int6
     hash = secretHash(result.secret)
   discard c.execute(%*[["INSERT INTO triggers (id, tenant_id, name, kind, schedule, secret_hash, group_id, script, params, concurrency, enabled, created_at, last_fired_at, repository, ref, script_path) " &
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", result.id, tenantId, s.name, s.kind, s.schedule, hash, groupId, s.script,
-    (if s.params.len > 0: toJson(s.params) else: ""), s.concurrency, (if s.enabled: 1 else: 0), now, now, "", s.ref0, s.scriptPath]])      # the repository is the project's, read at every firing
+    (if s.params.len > 0: toJson(s.params) else: ""), s.concurrency, (if s.enabled: 1 else: 0), now * 1000, now * 1000, "", s.ref0, s.scriptPath]])      # the repository is the project's, read at every firing
 
 proc updateTrigger*(c: var RqClient; tenantId, id: string; s: TriggerSpec; refChanged: bool): bool =
   ## TRG-005: the changed fields of a trigger (`parseTriggerUpdate` made `s` from the trigger and the change). A poll trigger whose ref changed has seen nothing on the new one: it looks again from
@@ -212,7 +212,7 @@ proc deleteTrigger*(c: var RqClient; tenantId, id: string): bool =
 proc setEnabled*(c: var RqClient; tenantId, id: string; on: bool; now: int64): bool =
   ## switching a schedule on does not fire what was missed while it was off: the clock starts from now
   c.execute(%*[["UPDATE triggers SET enabled = ?, last_fired_at = CASE WHEN ? = 1 AND enabled = 0 THEN ? ELSE last_fired_at END WHERE tenant_id = ? AND id = ?",
-                (if on: 1 else: 0), (if on: 1 else: 0), now, tenantId, id]])["results"][0]{"rows_affected"}.getInt > 0
+                (if on: 1 else: 0), (if on: 1 else: 0), now * 1000, tenantId, id]])["results"][0]{"rows_affected"}.getInt > 0
 
 proc rotateHookSecret*(c: var RqClient; tenantId, id: string): string =
   ## a new secret for a webhook, the old one stops working at once; "" if there is no such webhook
@@ -257,7 +257,7 @@ proc fire*(co: Core; t: TriggerRow; extra: seq[(string, string)]; now: int64; by
   # a manual start of a schedule does not move its clock
   let clock = if byClock or t.kind != "schedule": now else: t.lastFiredAt
   if t.concurrency == "abort_newest" and c.stillRunning(t.id):
-    discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock, "aborted the new firing: the previous run has not ended", t.id]])
+    discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock * 1000, "aborted the new firing: the previous run has not ended", t.id]])
     return Fired(reason: "still_running")
   var params = initOrderedTable[string, string]()
   for (k, v) in t.params: params[k] = v
@@ -273,10 +273,10 @@ proc fire*(co: Core; t: TriggerRow; extra: seq[(string, string)]; now: int64; by
     let ans = checkSource(namespaceName(co.orgPrefix, co.orgShard, t.slug), ask, pairs, currentApiVersion)
     let fp = ans.fetchProblem
     if fp.status != 0 and ans.script.len == 0:
-      discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock, "not started: " & fp.message, t.id]])
+      discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock * 1000, "not started: " & fp.message, t.id]])
       return Fired(reason: fp.code, status: fp.status, detail: fp.message)
     if ans.problemOf.len > 0:
-      discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock, "not started: " & ans.message, t.id]])
+      discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock * 1000, "not started: " & ans.message, t.id]])
       return Fired(reason: ans.code, status: 400, detail: ans.message)
     script = ans.script
     source = Source(repository: t.repository, commit: ans.commit, path: (if t.scriptPath.len > 0: t.scriptPath else: defaultPath), refName: runRefOf(asRef, ask.commit))
@@ -287,11 +287,11 @@ proc fire*(co: Core; t: TriggerRow; extra: seq[(string, string)]; now: int64; by
       if c.abortRun(old, now).outcome == coAborted: aborted.add old
   let profile = c.ensureOrganizationProfile(t.tenantId, namespaceName(co.orgPrefix, co.orgShard, t.slug))
   if c.queueIsFull(profile):
-    discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock, "not started: the organisation has " & $maxUnfinishedRuns & " runs that have not ended", t.id]])
+    discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock * 1000, "not started: the organisation has " & $maxUnfinishedRuns & " runs that have not ended", t.id]])
     return Fired(reason: "queue_full")
   let id = co.createRun(script, t.tenantId, profile, pairs, t.id, t.groupId, source, actor = (if actor.len > 0: actor else: "trigger:" & t.id))
   let outcome = if aborted.len == 0: "started" else: "started; aborted the earlier run" & (if aborted.len > 1: "s " else: " ") & aborted.join(", ")
-  discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_run_id = ?, last_result = ? WHERE id = ?", clock, id, outcome, t.id]])
+  discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_run_id = ?, last_result = ? WHERE id = ?", clock * 1000, id, outcome, t.id]])
   Fired(started: true, runId: id)
 
 proc fireSchedules*(co: Core; now: int64): int =
@@ -303,7 +303,7 @@ proc fireSchedules*(co: Core; now: int64): int =
     if not p.ok: continue
     let due = p.cron.latestDue(t.lastFiredAt, now)
     if due == 0: continue
-    let claim = c.execute(%*[["UPDATE triggers SET last_fired_at = ? WHERE id = ? AND last_fired_at = ?", due, t.id, t.lastFiredAt]])
+    let claim = c.execute(%*[["UPDATE triggers SET last_fired_at = ? WHERE id = ? AND last_fired_at = ?", due * 1000, t.id, t.lastFiredAt * 1000]])
     if claim["results"][0]{"rows_affected"}.getInt == 0: continue
     var again = t
     again.lastFiredAt = due
@@ -329,9 +329,9 @@ proc pollTriggers*(co: Core; now: int64; resolve: Resolver): int =
   ## look is a minute later. The claim of a look is the compare-and-swap of `last_checked_at`, as for a schedule. Returns how many runs it started.
   var c = newRq(co.rqliteUrl)
   var looked = 0
-  for t in c.selectTriggers("WHERE t.kind = 'poll' AND t.enabled = 1 AND t.last_checked_at <= ? ORDER BY t.last_checked_at", @[%(now - pollEverySeconds)]):
+  for t in c.selectTriggers("WHERE t.kind = 'poll' AND t.enabled = 1 AND t.last_checked_at <= ? ORDER BY t.last_checked_at", @[%((now - pollEverySeconds) * 1000)]):
     if looked >= pollsPerPass: break
-    let claim = c.execute(%*[["UPDATE triggers SET last_checked_at = ? WHERE id = ? AND last_checked_at = ?", now, t.id, t.lastCheckedAt]])
+    let claim = c.execute(%*[["UPDATE triggers SET last_checked_at = ? WHERE id = ? AND last_checked_at = ?", now * 1000, t.id, t.lastCheckedAt * 1000]])
     if claim["results"][0]{"rows_affected"}.getInt == 0: continue
     inc looked
     beat(bTriggers)
@@ -361,8 +361,8 @@ proc fillScripts*(co: Core; now: int64): int =
   ## not led (`script_pending`); it may be waiting for approval meanwhile, and the script is read all the same, so that a script that is not there is told early. A script that is not
   ## there or does not pass the check ends the run FAILED; no conductor to read it is waited for a quarter of an hour. Returns how many runs were filled in.
   var c = newRq(co.rqliteUrl)
-  let rows = c.query(%*[["SELECT r.id, COALESCE(o.slug, ''), r.source_repository, r.source_commit, r.source_path, r.created_at FROM runs r LEFT JOIN organizations o ON o.id = r.tenant_id " &
-    "WHERE r.script_pending = 1 AND r.state IN (?, ?)", protoName(rsWaiting), protoName(rsQueued)]])["results"][0]{"values"}
+  let rows = c.query(%*[["SELECT r.id, COALESCE(o.slug, ''), r.source_repository, r.source_commit, r.source_path, r.created_at / 1000 FROM runs r LEFT JOIN organizations o ON o.id = r.tenant_id JOIN run_live l ON l.run_id = r.id " &
+    "WHERE l.script_pending = 1 AND r.state IN (?, ?)", protoName(rsWaiting), protoName(rsQueued)]])["results"][0]{"values"}
   if rows == nil: return
   for v in rows:
     let id = v[0].getStr
@@ -372,7 +372,7 @@ proc fillScripts*(co: Core; now: int64): int =
     let fp = ans.fetchProblem
     var failCode, failMessage = ""
     if fp.status != 0 and ans.script.len == 0:
-      let age = now - (try: parseBiggestInt(v[5].getStr) except ValueError: now)
+      let age = now - v[5].getBiggestInt
       if age < 900: continue
       failCode = "script_unavailable"
       failMessage = "the script could not be read: " & fp.message
@@ -380,11 +380,15 @@ proc fillScripts*(co: Core; now: int64): int =
       failCode = ans.code
       failMessage = ans.message
     if failCode.len > 0:
-      discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, script_pending = 0, fail_code = ?, fail_message = ? WHERE id = ? AND state IN (?, ?)",
-                            protoName(rsFailed), $now, failCode, failMessage, id, protoName(rsWaiting), protoName(rsQueued)]])
+      discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = ?, fail_message = ? WHERE id = ? AND state IN (?, ?)",
+                            protoName(rsFailed), now * 1000, now * 1000, failCode, failMessage, id, protoName(rsWaiting), protoName(rsQueued)],
+                           ["UPDATE run_live SET script_pending = 0 WHERE run_id = ?", id]], transaction = true)
       continue
-    discard c.execute(%*[["UPDATE run_journal SET payload = ? WHERE run_id = ? AND seq = -1 AND kind = 'script'", ans.script, id],
-                         ["UPDATE runs SET script_pending = 0, source_commit = ? WHERE id = ?", (if ans.commit.len > 0: ans.commit else: v[3].getStr), id]], transaction = true)
+    # the script is read: it becomes the run's bundle (kept once for each content, docs/database.md 5.4), and the run is no longer waiting for it
+    let digest = bundleDigest(ans.script, currentApiVersion)
+    discard c.execute(%*[bundleStatement(digest, ans.script, currentApiVersion, now),
+                         ["UPDATE runs SET bundle_digest = ?, source_commit = ? WHERE id = ? AND bundle_digest = ''", digest, (if ans.commit.len > 0: ans.commit else: v[3].getStr), id],
+                         ["UPDATE run_live SET script_pending = 0 WHERE run_id = ?", id]], transaction = true)
     let pv = c.query(%*[["SELECT profile_id FROM runs WHERE id = ?", id]])["results"][0]{"values"}
     if pv != nil and pv.len > 0: kickProfile(pv[0][0].getStr)
     inc result

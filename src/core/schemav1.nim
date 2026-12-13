@@ -1,9 +1,8 @@
 ## Schema v1 of the database of the core (docs/database.md, section 5 and the table of 5.10): the DDL as a migration of its own, `migrationsV1`.
 ##
-## **It is not what the core runs yet.** `core/schema.nim` still runs the old schema (`migrations`) and the code of `src/core` reads and writes its tables, which have the same names as
-## some of these (`runs`, `steps`, `run_journal`) and other columns. The core moves to this schema at stage 3 of the plan, when the write paths of section 6 are written against it, and then
-## `migrate` is given `migrationsV1` for a new database (the move of the TESTING cluster is section 12.1: a new rqlite cluster, the old one stays as it is). Until then this module is run by
-## its tests only (`tests/unit/tschemav1.nim`: SQLite in memory; `tests/integration/tschemav1.nim`: a cluster of rqlite, twice, and with the relay).
+## The core runs it since the cutover of stage 3 (docs/database.md, 12.3): `core/schema.nim` gives `migrationsV1` to `migrate(c)`, and the code of `src/core` reads and writes these tables. The old
+## database is not migrated (a database of the old schema is refused at the start); the TESTING cluster moves as section 12.1 says. Its tests: `tests/unit/tschemav1.nim` (SQLite in memory) and
+## `tests/integration/tschemav1.nim` (a cluster of rqlite, twice, and with the relay).
 ##
 ## The rules every table follows (section 4, principles 7 to 10), checked by `tests/unit/tschemav1.nim`:
 ##   * `STRICT`; time is an `INTEGER` of milliseconds UTC (a column that ends in `_at` or `_until`, or is named `at`, `since`, `not_before`, `deadline`); a flag is an `INTEGER` 0 or 1;
@@ -12,7 +11,7 @@
 ##   * the SQL that the core runs on these tables never calls the time or a random value (`trepository`).
 ## A step of a migration is never changed after it was released: `tests/unit/tmigrations.nim` pins the checksum, and a change is a new step.
 
-import ./schema
+import ./migrate
 
 const v1ddl = [
   # ---- the shard and the organisations (5.1)
@@ -146,7 +145,7 @@ const v1ddl = [
        bundle_digest TEXT NOT NULL DEFAULT '', source_repository TEXT NOT NULL DEFAULT '', source_commit TEXT NOT NULL DEFAULT '', source_path TEXT NOT NULL DEFAULT '',
        source_ref TEXT NOT NULL DEFAULT '', source_base TEXT NOT NULL DEFAULT '', params TEXT NOT NULL DEFAULT '', api_version INTEGER NOT NULL DEFAULT 1,
        trusted INTEGER NOT NULL DEFAULT 0 CHECK (trusted IN (0, 1)), verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
-       approval_required INTEGER NOT NULL DEFAULT 0 CHECK (approval_required IN (0, 1)), approval_deadline INTEGER NOT NULL DEFAULT 0,
+       approval_required INTEGER NOT NULL DEFAULT 0, approval_deadline INTEGER NOT NULL DEFAULT 0,
        state TEXT NOT NULL, fail_code TEXT NOT NULL DEFAULT '', fail_message TEXT NOT NULL DEFAULT '',
        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1,
        steps_total INTEGER NOT NULL DEFAULT 0, steps_failed INTEGER NOT NULL DEFAULT 0, journal_tip TEXT NOT NULL DEFAULT '',

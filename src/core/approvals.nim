@@ -29,7 +29,7 @@ proc approverNames*(c: var RqClient; slug, groupPath, ref0, author: string; now:
   var stmt = newJArray()
   stmt.add %("SELECT user_name, role, scope, only_own, refs FROM role_bindings WHERE scope IN (" & scopes.mapIt("?").join(",") & ") AND (expires_at = 0 OR expires_at > ?)")
   for s in scopes: stmt.add %s
-  stmt.add %now
+  stmt.add %(now * 1000)
   let rows = c.query(%*[stmt])["results"][0]{"values"}
   var perms = initTable[string, bool]()
   var subjects = initHashSet[string]()

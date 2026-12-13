@@ -57,7 +57,8 @@ proc createGroup*(c: var RqClient; tenantId, path: string; now: int64): tuple[er
   if count >= maxGroupsPerOrganization: return ("an organisation has at most " & $maxGroupsPerOrganization & " groups", "", false)
   let id = newId()
   discard c.execute(%*[["INSERT INTO groups (id, tenant_id, parent_id, slug, path, depth, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    id, tenantId, parent.id, parts[^1], full, parts.len, now]])
+    id, tenantId, parent.id, parts[^1], full, parts.len, now * 1000],
+    ["INSERT INTO group_policy (group_id, tenant_id) VALUES (?, ?)", id, tenantId]], transaction = true)
   ("", id, true)
 
 proc listGroups*(c: var RqClient; tenantId: string): seq[tuple[id, path: string; depth: int; repository: string]] =
@@ -101,7 +102,7 @@ proc deleteGroup*(c: var RqClient; tenantId, path: string): tuple[error: string;
   if n[1].getInt > 0: return ("the group has runs", false)
   if n[2].getInt > 0: return ("the group has triggers", false)
   if c.query(%*[["SELECT count(*) FROM scope_holds WHERE group_id = ?", g.id]])["results"][0]{"values"}[0][0].getInt > 0: return ("the group is under a legal hold; release it first", false)
-  discard c.execute(%*[["DELETE FROM group_variables WHERE group_id = ?", g.id], ["DELETE FROM group_settings WHERE group_id = ?", g.id], ["DELETE FROM groups WHERE id = ?", g.id]], transaction = true)
+  discard c.execute(%*[["DELETE FROM variables WHERE scope_kind = 'group' AND scope_id = ?", g.id], ["DELETE FROM group_policy WHERE group_id = ?", g.id], ["DELETE FROM groups WHERE id = ?", g.id]], transaction = true)
   ("", true)
 
 proc groupChain*(c: var RqClient; tenantId, groupId: string): seq[tuple[id, path: string]] =

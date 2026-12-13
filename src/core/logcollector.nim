@@ -106,7 +106,7 @@ proc freshness(c: var RqClient; key: StreamKey; open = false): StreamState =
     result.stale = stepId.len > 0 and current != int(key.attempt)
     result.checkedAt = now
     if open and stepId.len > 0 and not result.stale:
-      c.openLogStream(jobId, stepId, int(key.attempt), podName(key.runId, key.seq, key.attempt))
+      c.openLogStream(key.runId, int(key.seq), int(key.attempt), podName(key.runId, key.seq, key.attempt))
     {.cast(gcsafe).}:
       withLock streamsLock:
         if key in streams:
@@ -262,8 +262,8 @@ proc handleStepReport(c: var RqClient; req: StepReport; profileId: string): Step
           lines = int(streams[key].lines)
           rowMissing = not streams[key].opened         # the bookkeeping has not written the row yet (D-75): it is written now, once (idempotent)
           streams.del(key)
-    if rowMissing: c.openLogStream(jobId, stepId, int(key.attempt), podName(key.runId, key.seq, key.attempt))
-    c.closeLogStream(jobId, stepId, int(key.attempt), lines)
+    if rowMissing: c.openLogStream(key.runId, int(key.seq), int(key.attempt), podName(key.runId, key.seq, key.attempt))
+    c.closeLogStream(key.runId, int(key.seq), int(key.attempt), lines)
     registryRemove("shim", req.step.run_id & "/" & $req.step.seq & "/" & $req.step.attempt)     # finished: not a component to watch
     stepmetrics.finish(req.step.run_id & "/" & $req.step.seq & "/" & $req.step.attempt)
     ok

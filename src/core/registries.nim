@@ -66,7 +66,7 @@ func view*(r: Registry): JsonNode =
 
 proc registryOf(v: JsonNode): Registry =
   Registry(id: v[0].getStr, tenantId: v[1].getStr, name: v[2].getStr, address: v[3].getStr, insecure: v[4].getInt > 0, username: v[5].getStr, secretEnc: v[6].getStr,
-           description: v[7].getStr, createdAt: v[8].getBiggestInt, updatedAt: v[9].getBiggestInt)
+           description: v[7].getStr, createdAt: v[8].getBiggestInt div 1000, updatedAt: v[9].getBiggestInt div 1000)
 
 const registryColumns = "id, tenant_id, name, address, insecure, username, secret_enc, description, created_at, updated_at"
 
@@ -118,7 +118,7 @@ proc putRegistry*(c: var RqClient; kek: KekProvider; vaultReady: bool; tenantId,
   r.updatedAt = now
   discard c.execute(%*[["INSERT INTO registries (id, tenant_id, name, address, insecure, username, secret_enc, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " &
     "ON CONFLICT(id) DO UPDATE SET address = excluded.address, insecure = excluded.insecure, username = excluded.username, secret_enc = excluded.secret_enc, description = excluded.description, " &
-    "updated_at = excluded.updated_at", r.id, tenantId, name, r.address, (if r.insecure: 1 else: 0), r.username, r.secretEnc, r.description, r.createdAt, r.updatedAt]])
+    "updated_at = excluded.updated_at", r.id, tenantId, name, r.address, (if r.insecure: 1 else: 0), r.username, r.secretEnc, r.description, r.createdAt * 1000, r.updatedAt * 1000]])
   ("", 0, not have.found)
 
 proc deleteRegistry*(c: var RqClient; tenantId, name: string): bool =

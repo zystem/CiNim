@@ -53,7 +53,7 @@ func view*(p: DeployProfile): JsonNode =
   %*{"name": p.name, "service_account": p.serviceAccount, "token": p.serviceAccount.len > 0, "namespace": p.targetNamespace, "description": p.description, "created_at": p.createdAt, "updated_at": p.updatedAt}
 
 proc profileOf(v: JsonNode): DeployProfile =
-  DeployProfile(id: v[0].getStr, tenantId: v[1].getStr, name: v[2].getStr, serviceAccount: v[3].getStr, targetNamespace: v[4].getStr, description: v[5].getStr, createdAt: v[6].getBiggestInt, updatedAt: v[7].getBiggestInt)
+  DeployProfile(id: v[0].getStr, tenantId: v[1].getStr, name: v[2].getStr, serviceAccount: v[3].getStr, targetNamespace: v[4].getStr, description: v[5].getStr, createdAt: v[6].getBiggestInt div 1000, updatedAt: v[7].getBiggestInt div 1000)
 
 const profileColumns = "id, tenant_id, name, service_account, target_namespace, description, created_at, updated_at"
 
@@ -88,7 +88,7 @@ proc putDeployProfile*(c: var RqClient; tenantId, name: string; j: JsonNode; now
   p.updatedAt = now
   discard c.execute(%*[["INSERT INTO deploy_profiles (id, tenant_id, name, service_account, target_namespace, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " &
     "ON CONFLICT(id) DO UPDATE SET service_account = excluded.service_account, target_namespace = excluded.target_namespace, description = excluded.description, updated_at = excluded.updated_at",
-    p.id, tenantId, name, p.serviceAccount, p.targetNamespace, p.description, p.createdAt, p.updatedAt]])
+    p.id, tenantId, name, p.serviceAccount, p.targetNamespace, p.description, p.createdAt * 1000, p.updatedAt * 1000]])
   ("", 0, not have.found)
 
 proc deleteDeployProfile*(c: var RqClient; tenantId, name: string): bool =

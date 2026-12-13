@@ -12,7 +12,7 @@ import protobuf_serialization/files/type_generator
 import common/[rqlite, states, shimstate, memstats, ctrlauth, luaapi, conductorplan, stepenv, scriptsource, bytestr]
 import ctrlpresence, logwindow, keptpods, stepsecrets, registries, deployprofiles, projectpolicy, runparams, objectstore, runstorage, ctrlconfig
 import std/options
-import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, hubmetrics
+import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, hubmetrics, bundles, shimmem
 
 import ../../build/nimproto/protos     # the types of the messages, made once by tools/proto/nim_flatten.sh (the macro import_proto3 took 7 s in every compile)
 export protos
@@ -72,7 +72,7 @@ proc createRun*(co: Core; script: string; tenantId = "t1"; profileId = ""; param
   ## `source` says where `script` was read from when it was read from a repository (D-63): the repository, the SHA of the commit, the path; the run keeps it (PIP-001) and the script sees it as `run.source`.
   var c = newRq(co.rqliteUrl)
   result = newId()
-  let now = $getTime().toUnix()
+  let now = getTime().toUnix()
   # D-82: the commit of the last run of this pipeline (this organisation, project, repository and script) that ended OK **on the same ref** and that its script called verified (`ci.verified()`, D-112): what a pipeline compares the commit with to see what it
   # changed. A ref with no such run (a new branch) falls back to the default branch of the project (`defaultRef`); a run with no ref (a bare SHA) is told the base of runs with no ref, then that one
   var base = ""
@@ -103,15 +103,19 @@ proc createRun*(co: Core; script: string; tenantId = "t1"; profileId = ""; param
   # by tests/integration/trqleader.nim: such a run is led with an empty script). `OR IGNORE`: a call can be applied twice (rqlite 10.0.0 to 10.6.6 sent a forwarded call again by itself; fixed in
   # 10.7.0) or be sent again by a caller after an error; the second time changes nothing, and the answer is the true one (the run is there). An answer that is lost after the call was applied is an error that
   # leaves the whole run behind, never half of it.
-  discard c.execute(%*[["INSERT OR IGNORE INTO runs (id, tenant_id, group_id, state, version, created_at, updated_at, profile_id, params, trigger_id, api_version, source_repository, source_commit, source_path, source_base, source_ref, trusted, actor_id, approval_required, approval_deadline, fail_code, fail_message, parent_run_id, parent_key, script_pending) " &
-    "VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", result, tenantId, groupId, initial, now, now,
-    (if profileId.len > 0: profileId else: co.profileId), (if params.len > 0: toJson(params) else: ""),
-    (if triggerId.len > 0: %triggerId else: newJNull()), currentApiVersion, source.repository, source.commit, source.path, base, source.refName, (if trusted: 1 else: 0), actor, approval.required, deadline, failCode, failMessage,
-    (if parentRunId.len > 0: %parentRunId else: newJNull()), parentKey, (if scriptPending: 1 else: 0)],
-  # the script itself has nowhere else to live yet (no pipeline_bundles/blob storage, spec 8.2): stash it
-  # on the run's own journal as a seq-0 "script" marker the executor service's lease query reads back.
-  ["INSERT OR IGNORE INTO run_journal (run_id, seq, kind, fingerprint, payload, result, created_at) " &
-    "VALUES (?, -1, 'script', '', ?, '', ?)", result, script, now]], transaction = true)
+  # The run, its bundle and its live row are one transaction (docs/database.md, 6.1): all are there or none. A bundle is kept once for each content (a second run of the script writes nothing).
+  let runProfile = if profileId.len > 0: profileId else: co.profileId
+  let digest = if scriptPending: "" else: bundleDigest(script, currentApiVersion)
+  var batch = newJArray()
+  if not scriptPending: batch.add bundleStatement(digest, script, currentApiVersion, now)
+  batch.add %*["INSERT OR IGNORE INTO runs (id, tenant_id, group_id, trigger_id, parent_run_id, parent_key, actor_id, profile_id, bundle_digest, source_repository, source_commit, source_path, source_ref, source_base, " &
+    "params, api_version, trusted, approval_required, approval_deadline, state, fail_code, fail_message, created_at, updated_at, finished_at, version) " &
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+    result, tenantId, groupId, triggerId, parentRunId, parentKey, actor, runProfile, digest, source.repository, source.commit, source.path, source.refName, base,
+    (if params.len > 0: toJson(params) else: ""), currentApiVersion, (if trusted: 1 else: 0), approval.required, deadline * 1000, initial, failCode, failMessage,
+    now * 1000, now * 1000, (if initial == protoName(rsAborted): now * 1000 else: 0'i64)]
+  batch.add %*["INSERT OR IGNORE INTO run_live (run_id, tenant_id, profile_id, script_pending) VALUES (?, ?, ?, ?)", result, tenantId, runProfile, (if scriptPending: 1 else: 0)]
+  discard c.execute(batch, transaction = true)
   kickProfile(if profileId.len > 0: profileId else: co.profileId)     # after the script: a conductor of the organisation takes it at once
 
 var maxUnfinishedRuns* = (try: parseInt(getEnv("CINIM_MAX_UNFINISHED_RUNS", "65000")) except ValueError: 65000)
@@ -143,9 +147,10 @@ proc abortRun*(c: var RqClient; runId: string; now: int64): tuple[outcome: Abort
     if protoName(s) == was: cur = s
   if not canRun(cur, rsAborted): return (coAlreadyFinished, was)
   let res = c.execute(%*[
-    ["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, lease_until = 0 WHERE id = ? AND state = ?", protoName(rsAborted), $now, runId, was],
+    ["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1 WHERE id = ? AND state = ?", protoName(rsAborted), now * 1000, now * 1000, runId, was],
+    ["UPDATE run_live SET lease_until = 0 WHERE run_id = ? AND EXISTS (SELECT 1 FROM runs WHERE id = ? AND state = ?)", runId, runId, protoName(rsAborted)],
     ["UPDATE steps SET state = ?, finished_at = ?, version = version + 1 WHERE run_id = ? AND state IN (?, ?, ?) AND EXISTS (SELECT 1 FROM runs WHERE id = ? AND state = ?)",
-     protoName(ssAborted), $now, runId, protoName(ssPending), protoName(ssStarting), protoName(ssRunning), runId, protoName(rsAborted)]], transaction = true)
+     protoName(ssAborted), now * 1000, runId, protoName(ssPending), protoName(ssStarting), protoName(ssRunning), runId, protoName(rsAborted)]], transaction = true)
   if res["results"][0]{"rows_affected"}.getInt == 0:
     # the run moved on between the read and the write (it ended): say what it is now
     let again = c.query(%*[["SELECT state FROM runs WHERE id = ?", runId]])["results"][0]{"values"}
@@ -166,15 +171,15 @@ proc answerApproval*(c: var RqClient; runId, user, decision, comment: string; no
   let need = r[0][1].getInt
   if was != protoName(rsWaiting) or need == 0: return (aoNotWaiting, was, 0, need)
   if r[0][2].getStr == "user:" & user: return (aoOwnRun, was, 0, need)
-  let ins = c.execute(%*[["INSERT OR IGNORE INTO run_approvals (run_id, user_name, decision, comment, at) VALUES (?, ?, ?, ?, ?)", runId, user, decision, comment, now]])
+  let ins = c.execute(%*[["INSERT OR IGNORE INTO run_approvals (run_id, user_name, tenant_id, decision, comment, at) SELECT id, ?, tenant_id, ?, ?, ? FROM runs WHERE id = ?", user, decision, comment, now * 1000, runId]])
   if ins["results"][0]{"rows_affected"}.getInt == 0: return (aoAlreadyAnswered, was, 0, need)
   if decision == "reject":
-    discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, lease_until = 0, fail_code = 'rejected', fail_message = ? WHERE id = ? AND state = ?",
-                          protoName(rsAborted), $now, "rejected by " & user & (if comment.len > 0: ": " & comment else: ""), runId, protoName(rsWaiting)]])
+    discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = 'rejected', fail_message = ? WHERE id = ? AND state = ?",
+                          protoName(rsAborted), now * 1000, now * 1000, "rejected by " & user & (if comment.len > 0: ": " & comment else: ""), runId, protoName(rsWaiting)]])
     return (aoRejected, protoName(rsAborted), 0, need)
   let have = c.query(%*[["SELECT count(*) FROM run_approvals WHERE run_id = ? AND decision = 'approve'", runId]])["results"][0]{"values"}[0][0].getInt
   if have < need: return (aoGiven, was, have, need)
-  let go = c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, lease_until = 0 WHERE id = ? AND state = ?", protoName(rsQueued), $now, runId, protoName(rsWaiting)]])
+  let go = c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = ?", protoName(rsQueued), now * 1000, runId, protoName(rsWaiting)]])
   if go["results"][0]{"rows_affected"}.getInt > 0: kickProfile(profileOfRun(c, runId, ""))
   (aoApproved, protoName(rsQueued), have, need)
 
@@ -186,9 +191,9 @@ proc sweepApprovals*(c: var RqClient; now: int64): int =
   if rows == nil: return
   for v in rows:
     let id = v[0].getStr
-    if v[2].getBiggestInt > 0 and now >= v[2].getBiggestInt:
-      let done = c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, lease_until = 0, fail_code = 'approval_timeout', fail_message = 'nobody approved the run in time' WHERE id = ? AND state = ?",
-                               protoName(rsTimedOut), $now, id, protoName(rsWaiting)]])
+    if v[2].getBiggestInt > 0 and now * 1000 >= v[2].getBiggestInt:
+      let done = c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = 'approval_timeout', fail_message = 'nobody approved the run in time' WHERE id = ? AND state = ?",
+                               protoName(rsTimedOut), now * 1000, now * 1000, id, protoName(rsWaiting)]])
       if done["results"][0]{"rows_affected"}.getInt > 0: inc result
       continue
     let answered = c.query(%*[["SELECT user_name FROM run_approvals WHERE run_id = ?", id]])["results"][0]{"values"}
@@ -202,8 +207,8 @@ proc sweepApprovals*(c: var RqClient; now: int64): int =
     let hy = c.query(%*[["SELECT count(*) FROM run_approvals WHERE run_id = ? AND decision = 'approve'", id]])["results"][0]{"values"}
     if hy != nil and hy.len > 0: haveYes = hy[0][0].getInt
     if haveYes + could < v[1].getInt:
-      let done = c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, lease_until = 0, fail_code = 'no_approvers', fail_message = 'nobody is left who could approve the run' WHERE id = ? AND state = ?",
-                               protoName(rsAborted), $now, id, protoName(rsWaiting)]])
+      let done = c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = 'no_approvers', fail_message = 'nobody is left who could approve the run' WHERE id = ? AND state = ?",
+                               protoName(rsAborted), now * 1000, now * 1000, id, protoName(rsWaiting)]])
       if done["results"][0]{"rows_affected"}.getInt > 0: inc result
 
 type RetryOutcome* = enum
@@ -249,11 +254,13 @@ proc retryRun*(c: var RqClient; runId: string; now: int64): tuple[outcome: Retry
     ordinals.add v[0].getInt
   let markers = c.query(%*[["SELECT count(*) FROM run_journal WHERE run_id = ? AND kind = 'retry'", runId]])["results"][0]{"values"}[0][0].getInt
   let again = c.appendRow(runId, "retry#" & $markers, "retry", $keys, "", alongside = %*[
-    ["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, lease_until = 0, fail_code = '', fail_message = '' WHERE id = ? AND state = ?", protoName(rsRunning), $now, runId, was],
-    ["UPDATE log_streams SET state = 'abandoned', closed_at = ? WHERE state = 'open' AND step_id IN (SELECT id FROM steps WHERE run_id = ? AND state IN (?, ?, ?))",
-     $now, runId, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)],
-    ["UPDATE steps SET state = ?, attempt = attempt + 1, retries = retries + 1, controller_id = NULL, wait_reason = NULL, exit_code = NULL, shim_n = 0, shim_phase = '', shim_json = '', " &
-     "shim_seen_at = 0, shim_source = '', termination = NULL, pod_reason = '', pod_message = '', pod_diag = '', not_before = 0, finished_at = NULL, version = version + 1 " &
+    ["UPDATE runs SET state = ?, updated_at = ?, finished_at = 0, version = version + 1, fail_code = '', fail_message = '' WHERE id = ? AND state = ?", protoName(rsRunning), now * 1000, runId, was],
+    ["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", runId],
+    # the attempts that were under way are over (the table keeps every attempt: a retry no longer overwrites them)
+    ["UPDATE step_attempts SET finished_at = ?, termination = CASE WHEN termination = '' THEN 'abandoned' ELSE termination END WHERE run_id = ? AND finished_at = 0 AND " &
+     "(ordinal, attempt) IN (SELECT ordinal, attempt FROM steps WHERE run_id = ? AND state IN (?, ?, ?))",
+     now * 1000, runId, runId, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)],
+    ["UPDATE steps SET state = ?, attempt = attempt + 1, retries = retries + 1, wait_reason = '', not_before = 0, claimed_at = 0, finished_at = 0, version = version + 1 " &
      "WHERE run_id = ? AND state IN (?, ?, ?)", protoName(ssPending), runId, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)]])
   if not again: return (roNotRetryable, was, @[])          # another retry of the same run won the race: this one did nothing
   kickProfile(profileOfRun(c, runId, ""))
@@ -273,7 +280,7 @@ proc getRun*(co: Core; runId: string): JsonNode =
   if vals == nil or vals.len == 0: return nil
   let row = vals[0]
   result = %*{"id": row[0].getStr, "organization": row[5].getStr, "project": row[1].getStr, "state": row[2].getStr,
-              "created_at": row[3].getStr, "updated_at": row[4].getStr}
+              "created_at": $(row[3].getBiggestInt div 1000), "updated_at": $(row[4].getBiggestInt div 1000)}
   if row[7].getStr.len > 0: result["trigger_id"] = %row[7].getStr
   if row[10].getStr.len > 0:
     result["source"] = %*{"repository": row[10].getStr, "commit": row[11].getStr, "path": row[12].getStr}
@@ -287,7 +294,7 @@ proc getRun*(co: Core; runId: string): JsonNode =
     if ans != nil:
       for a in ans:
         if a[1].getStr == "approve": yes.add a[0].getStr else: no.add a[0].getStr
-    result["approval"] = %*{"required": row[17].getInt, "approved_by": yes, "rejected_by": no, "deadline": row[18].getBiggestInt, "waiting": row[2].getStr == protoName(rsWaiting)}
+    result["approval"] = %*{"required": row[17].getInt, "approved_by": yes, "rejected_by": no, "deadline": row[18].getBiggestInt div 1000, "waiting": row[2].getStr == protoName(rsWaiting)}
   result["trusted"] = %(row[15].getInt > 0)                                          # D-86: a run on a protected ref of its project
   if row[19].getInt > 0: result["verified"] = %true                                   # D-112: its script called ci.verified()
   if row[8].getStr.len > 0 or row[9].getStr.len > 0: result["failure"] = %*{"code": row[8].getStr, "message": row[9].getStr}
@@ -309,12 +316,13 @@ proc getRun*(co: Core; runId: string): JsonNode =
   let lockWait = c.waitingFor(runId)
   if lockWait.waiting: result["waiting_for_lock"] = %*{"name": lockWait.name, "held_by": lockWait.heldBy}
   # RUN-015: a queued step that waits for the log circuit says so (API shows the reason)
-  let w = c.query(%*[["SELECT wait_reason FROM steps WHERE run_id = ? AND wait_reason IS NOT NULL LIMIT 1", runId]])
+  let w = c.query(%*[["SELECT wait_reason FROM steps WHERE run_id = ? AND wait_reason <> '' LIMIT 1", runId]])
   let wv = w["results"][0]{"values"}
   if wv != nil and wv.len > 0: result["wait_reason"] = %wv[0][0].getStr
   # the steps with their attempt and the reason the last attempt ended the way it did (lost_never_started was retried,
   # outcome_unknown was not, logs_undelivered = result known but the log is incomplete, ...): visible, not buried in a log
-  let st = c.query(%*[["SELECT ordinal, attempt, state, exit_code, termination, pod_reason, pod_message, pod_diag, COALESCE(CAST(started_at AS INTEGER), 0), COALESCE(CAST(finished_at AS INTEGER), 0), COALESCE(wait_reason, ''), not_before FROM steps WHERE run_id = ? ORDER BY ordinal", runId]])
+  let st = c.query(%*[["SELECT s.ordinal, s.attempt, s.state, a.exit_code, COALESCE(a.termination, ''), COALESCE(a.pod_reason, ''), COALESCE(a.pod_message, ''), COALESCE(a.pod_diag, ''), COALESCE(a.started_at, 0) / 1000, s.finished_at / 1000, s.wait_reason, s.not_before / 1000 " &
+    "FROM steps s LEFT JOIN step_attempts a ON a.run_id = s.run_id AND a.ordinal = s.ordinal AND a.attempt = s.attempt WHERE s.run_id = ? ORDER BY s.ordinal", runId]])
   var steps = newJArray()
   let sv = st["results"][0]{"values"}
   # D-94: why a run or a step is not running yet: the limits of the organisation, a pause after a lost attempt, the log circuit, or nobody has taken it
@@ -326,7 +334,7 @@ proc getRun*(co: Core; runId: string): JsonNode =
     if fl != nil and fl.len > 0: inFlight = fl[0][0].getInt
   let nowSec = getTime().toUnix()
   if row[2].getStr == protoName(rsQueued):
-    let lv = c.query(%*[["SELECT COUNT(*) FROM runs WHERE profile_id = ? AND state = ? AND lease_attempt > 0", pid, protoName(rsRunning)]])["results"][0]{"values"}
+    let lv = c.query(%*[["SELECT COUNT(*) FROM runs r JOIN run_live l ON l.run_id = r.id WHERE r.profile_id = ? AND r.state = ? AND l.lease_attempt > 0", pid, protoName(rsRunning)]])["results"][0]{"values"}
     let led = if lv != nil and lv.len > 0: lv[0][0].getInt else: 0
     result["queue"] = %*{"reason": (if led >= limit: "the organisation leads " & $led & " runs and its limit is " & $limit & " (pod_limit): this run starts when one of them ends"
                                     else: "no conductor of the organisation has taken it yet; one starts when the organisation has a free place")}
@@ -386,13 +394,13 @@ proc getStepLog*(co: Core; runId: string; seq: int; fromLine = 0; limit = maxWin
   ## `lines_total` is what the shim says the step wrote (-1: nothing yet), `lines_stored` what the store has, and `complete` says that the step has
   ## ended and all of it is stored, so a reader that finds `complete` false after the end of a step asks again.
   var c = newRq(co.rqliteUrl)
-  let r = c.query(%*[["SELECT id, job_id, state, shim_json FROM steps WHERE run_id = ? AND ordinal = ?", runId, seq]])
+  let r = c.query(%*[["SELECT id, job_id, state, attempt FROM steps WHERE run_id = ? AND ordinal = ?", runId, seq]])
   let vals = r["results"][0]{"values"}
   if vals == nil or vals.len == 0: return nil
-  let indexName = schema.streamIndexName(c, vals[0][1].getStr, vals[0][0].getStr)
+  let indexName = schema.streamIndexName(c, runId, seq)
   if indexName.len == 0: return nil
   let state = vals[0][2].getStr
-  let total = linesReported(vals[0][3].getStr)
+  let total = linesReported(shimGet(runId, seq, vals[0][3].getInt).json)
   let first = max(0, fromLine)
   let n = min(max(1, limit), maxWindow)
   var lines: seq[string]
@@ -489,6 +497,10 @@ const
   terminatedGrace = 30         ## seconds the end of a step whose shim was stopped from outside waits for the job controller's reading of the Pod
   quotaPause = 15          ## seconds a step that met a used-up quota waits before it is assigned again
 
+func ensureAttempt(runId: string; ordinal, attempt: int): JsonNode =
+  ## the row of an attempt in `step_attempts`, made if it is not there (docs/database.md, 5.3: every attempt is kept)
+  %*["INSERT OR IGNORE INTO step_attempts (run_id, ordinal, attempt, tenant_id) SELECT id, ?, ?, tenant_id FROM runs WHERE id = ?", ordinal, attempt, runId]
+
 proc stepJournalKey(c: var RqClient; runId: string; ordinal: int): string =
   let r = c.query(%*[["SELECT retries FROM steps WHERE run_id = ? AND ordinal = ?", runId, ordinal]])["results"][0]{"values"}
   stepKeyOf(ordinal, if r != nil and r.len > 0: r[0][0].getInt else: 0)
@@ -496,12 +508,12 @@ proc stepJournalKey(c: var RqClient; runId: string; ordinal: int): string =
 proc answerText(c: var RqClient; t: PodTransition; attempt: int): string =
   ## What follows the exit code in the answer of a step, from the shim's newest state (the one the controller read from the Pod's log, or the one stored). The answer of a `j.cache.restore`
   ## step (DAT-004) is the key the shim restored, "" for a miss. The answer of any other step is its outputs (STO-003): the validated text of `$CICD_OUTPUT`, which the script reads as `r.outputs`.
-  let r = c.query(%*[["SELECT opts, shim_json FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ?", t.step.run_id, int(t.step.seq), attempt]])["results"][0]{"values"}
+  let r = c.query(%*[["SELECT opts FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ?", t.step.run_id, int(t.step.seq), attempt]])["results"][0]{"values"}
   if r == nil or r.len == 0: return
   let ds = cacheDecls(r[0][0].getStr)
   let restore = ds.len > 0 and ds[0].mode == "restore"
   var best = none(ShimState)
-  for text in [t.shim_state_json, r[0][1].getStr]:
+  for text in [t.shim_state_json, shimGet(t.step.run_id, int(t.step.seq), attempt).json]:
     if text.len == 0: continue
     let st = try: fromJson(parseJson(text)) except CatchableError: none(ShimState)
     if st.isSome and (best.isNone or st.get.n > best.get.n): best = st
@@ -521,9 +533,10 @@ proc applyTransition*(c: var RqClient; policy: RetryPolicy; t: PodTransition) =
     # Already final, usually because the shim reported the result before the Pod's end was seen: the result stands, but what Kubernetes
     # said about the Pod arrives only now (the events go in an hour) and is kept for the investigation, once.
     if t.pod_diag.len > 0:
-      discard c.execute(%*[["UPDATE steps SET pod_reason = coalesce(nullif(?, ''), pod_reason), pod_message = coalesce(nullif(?, ''), pod_message), " &
-        "pod_diag = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND pod_diag = ''",
-        t.pod_reason, t.pod_message, t.pod_diag, t.step.run_id, int(t.step.seq), attempt]])
+      discard c.execute(%*[ensureAttempt(t.step.run_id, int(t.step.seq), attempt),
+        ["UPDATE step_attempts SET pod_reason = coalesce(nullif(?, ''), pod_reason), pod_message = coalesce(nullif(?, ''), pod_message), " &
+         "pod_diag = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND pod_diag = ''",
+         t.pod_reason, t.pod_message, t.pod_diag, t.step.run_id, int(t.step.seq), attempt]], transaction = true)
     return
   if t.termination_reason == "diag_only": return      # only the diagnosis of a Pod that core had already given up on; nothing to decide
   # What the Pod's log said about the shim, applied by the same function as the channel's path - the pictures reconcile by event number
@@ -538,24 +551,24 @@ proc applyTransition*(c: var RqClient; policy: RetryPolicy; t: PodTransition) =
     # asked again at once: the step waits a few seconds before it can be assigned.
     let waitReason = if t.termination_reason.len > 0: t.termination_reason else: reasonUnavailable
     let pause = if waitReason == "quota_exceeded": quotaPause else: 0
-    discard c.execute(%*[["UPDATE steps SET state = ?, controller_id = NULL, wait_reason = ?, not_before = max(not_before, ?), " &
-      "pod_reason = coalesce(nullif(?, ''), pod_reason), pod_message = coalesce(nullif(?, ''), pod_message), version = version + 1 " &
-      "WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = ?",
-      protoName(ssPending), waitReason, now + pause, t.pod_reason, t.pod_message, t.step.run_id, int(t.step.seq), attempt, protoName(ssStarting)]])
+    discard c.execute(%*[ensureAttempt(t.step.run_id, int(t.step.seq), attempt),
+      ["UPDATE step_attempts SET controller_id = '', pod_reason = coalesce(nullif(?, ''), pod_reason), pod_message = coalesce(nullif(?, ''), pod_message) WHERE run_id = ? AND ordinal = ? AND attempt = ? " &
+       "AND EXISTS (SELECT 1 FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = ?)",
+       t.pod_reason, t.pod_message, t.step.run_id, int(t.step.seq), attempt, t.step.run_id, int(t.step.seq), attempt, protoName(ssStarting)],
+      ["UPDATE steps SET state = ?, wait_reason = ?, not_before = max(not_before, ?), version = version + 1 WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = ?",
+       protoName(ssPending), waitReason, (now + pause) * 1000, t.step.run_id, int(t.step.seq), attempt, protoName(ssStarting)]], transaction = true)
     return
   # "never started" is the controller's reading of the Pod; the shim having talked to core is proof of the opposite (it ran,
   # so its command may have): any recorded shim state, or an opened log stream, wins - the single cross-check, no further
   # heuristics (D-29).
   var reason = t.termination_reason
   if reason == "lost_never_started":
-    let ev = c.query(%*[["SELECT (SELECT shim_n FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ?), " &
-      "(SELECT count(*) FROM log_streams WHERE attempt = ? AND step_id = (SELECT id FROM steps WHERE run_id = ? AND ordinal = ?))",
-      t.step.run_id, int(t.step.seq), attempt, attempt, t.step.run_id, int(t.step.seq)]])
-    let row = ev["results"][0]{"values"}[0]
+    let ev = c.query(%*[["SELECT count(*) FROM step_attempts WHERE run_id = ? AND ordinal = ? AND log_index <> ''", t.step.run_id, int(t.step.seq)]])
+    let row = [%shimGet(t.step.run_id, int(t.step.seq), attempt).n, ev["results"][0]{"values"}[0][0]]
     if row[0].getInt > 0 or row[1].getInt > 0: reason = "outcome_unknown"
   # What Kubernetes said. A report without it (the shim's or the watchdog's) keeps what the inventory of the waiting Pod had already stored
   # (ImagePullBackOff, Unschedulable...): so the stored value is read once and replaced only by a non-empty one.
-  let prev = c.query(%*[["SELECT pod_reason, pod_message, pod_diag FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ?", t.step.run_id, int(t.step.seq), attempt]])
+  let prev = c.query(%*[["SELECT pod_reason, pod_message, pod_diag FROM step_attempts WHERE run_id = ? AND ordinal = ? AND attempt = ?", t.step.run_id, int(t.step.seq), attempt]])
   let pv = prev["results"][0]{"values"}
   let podReason = if t.pod_reason.len > 0 or pv == nil or pv.len == 0: t.pod_reason else: pv[0][0].getStr
   let podMessage = if t.pod_message.len > 0 or pv == nil or pv.len == 0: t.pod_message else: pv[0][1].getStr
@@ -563,32 +576,31 @@ proc applyTransition*(c: var RqClient; policy: RetryPolicy; t: PodTransition) =
   case decide(reason, attempt, policy)
   of dRequeue:
     # next attempt: same step row, attempt + 1, after a pause; the lost attempt's log stream is marked, not deleted
-    discard c.execute(%*[
-      ["UPDATE steps SET state = ?, attempt = attempt + 1, controller_id = NULL, wait_reason = NULL, exit_code = NULL, " &
-       "shim_n = 0, shim_phase = '', shim_json = '', shim_seen_at = 0, shim_source = '', " &
-       "termination = ?, pod_reason = ?, pod_message = ?, pod_diag = ?, not_before = ?, version = version + 1 WHERE run_id = ? AND ordinal = ? AND attempt = ?",
-       protoName(ssPending), reason, podReason, podMessage, podDiag, now + backoffSeconds(attempt, policy), t.step.run_id, int(t.step.seq), attempt],
-      ["UPDATE log_streams SET state = 'abandoned', closed_at = ? WHERE attempt = ? AND state = 'open' AND " &
-       "step_id = (SELECT id FROM steps WHERE run_id = ? AND ordinal = ?)", $now, attempt, t.step.run_id, int(t.step.seq)]],
+    discard c.execute(%*[ensureAttempt(t.step.run_id, int(t.step.seq), attempt),
+      ["UPDATE step_attempts SET termination = ?, pod_reason = ?, pod_message = ?, pod_diag = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?",
+       reason, podReason, podMessage, podDiag, now * 1000, t.step.run_id, int(t.step.seq), attempt],
+      ["UPDATE steps SET state = ?, attempt = attempt + 1, wait_reason = '', claimed_at = 0, not_before = ?, version = version + 1 WHERE run_id = ? AND ordinal = ? AND attempt = ?",
+       protoName(ssPending), (now + backoffSeconds(attempt, policy)) * 1000, t.step.run_id, int(t.step.seq), attempt]],
       transaction = true)
+    shimDrop(t.step.run_id, int(t.step.seq))
     echo "core: step ", t.step.run_id, "/", t.step.seq, " attempt ", attempt, " lost (", reason, "), requeued as attempt ", attempt + 1
   of dFailInfra:
     # out of retries, or the command started and its fate is unknown (not restarted, D-28): the platform, not the
     # step, failed - the reason stays on the step
-    discard c.execute(%*[
-      ["UPDATE steps SET state = ?, termination = ?, pod_reason = ?, pod_message = ?, pod_diag = ?, finished_at = ?, version = version + 1 " &
-       "WHERE run_id = ? AND ordinal = ? AND attempt = ?",
-       protoName(ssLost), reason, podReason, podMessage, podDiag, $now, t.step.run_id, int(t.step.seq), attempt],
-      ["UPDATE runs SET state = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = ?",
-       protoName(rsInfrastructureError), $now, t.step.run_id, protoName(rsRunning)]], transaction = true)
+    discard c.execute(%*[ensureAttempt(t.step.run_id, int(t.step.seq), attempt),
+      ["UPDATE step_attempts SET termination = ?, pod_reason = ?, pod_message = ?, pod_diag = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?",
+       reason, podReason, podMessage, podDiag, now * 1000, t.step.run_id, int(t.step.seq), attempt],
+      ["UPDATE steps SET state = ?, finished_at = ?, version = version + 1 WHERE run_id = ? AND ordinal = ? AND attempt = ?",
+       protoName(ssLost), now * 1000, t.step.run_id, int(t.step.seq), attempt],
+      ["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1 WHERE id = ? AND state = ?",
+       protoName(rsInfrastructureError), now * 1000, now * 1000, t.step.run_id, protoName(rsRunning)]], transaction = true)
     echo "core: step ", t.step.run_id, "/", t.step.seq, " attempt ", attempt, " lost (", reason, "), not retried: run -> infrastructure_error"
   of dFinish:
     # Cross-check against the shim's own account (D-29): the Pod's verdict and the shim's last state must tell the same
     # story. A difference is reported, not resolved here - the Pod's exit code stays the result (it is what ran).
-    let sj = c.query(%*[["SELECT shim_json FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ?", t.step.run_id, int(t.step.seq), attempt]])
-    let sv = sj["results"][0]{"values"}
-    if sv != nil and sv.len > 0 and sv[0][0].getStr.len > 0:
-      let shim = try: fromJson(parseJson(sv[0][0].getStr)) except CatchableError: none(ShimState)
+    let sjson = shimGet(t.step.run_id, int(t.step.seq), attempt).json
+    if sjson.len > 0:
+      let shim = try: fromJson(parseJson(sjson)) except CatchableError: none(ShimState)
       if shim.isSome and shim.get.phase == spDone:
         let podSays = if t.exit_code == 0: ssOk else: ssFailed
         let shimSays = stepStateOf(shim.get)
@@ -609,10 +621,12 @@ proc applyTransition*(c: var RqClient; policy: RetryPolicy; t: PodTransition) =
         # the step is closed out and its result goes into the journal, chained, in one transaction; if the record is already there
         # (a retried poll) nothing is done again
         discard c.appendRow(t.step.run_id, stepJournalKey(c, t.step.run_id, int(t.step.seq)), "job_sh", plv[0][0].getStr, res, alongside = %*[
-          ["UPDATE steps SET state = ?, exit_code = ?, termination = ?, pod_reason = ?, pod_message = ?, pod_diag = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?",
-           protoName(if t.exit_code == 0: ssOk else: ssFailed), t.exit_code, reason, podReason, podMessage, podDiag, $now,
-           t.step.run_id, int(t.step.seq), attempt],
-          ["UPDATE runs SET dirty = 1 WHERE id = ?", t.step.run_id]])
+          ensureAttempt(t.step.run_id, int(t.step.seq), attempt),
+          ["UPDATE step_attempts SET exit_code = ?, termination = ?, pod_reason = ?, pod_message = ?, pod_diag = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?",
+           t.exit_code, reason, podReason, podMessage, podDiag, now * 1000, t.step.run_id, int(t.step.seq), attempt],
+          ["UPDATE steps SET state = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?",
+           protoName(if t.exit_code == 0: ssOk else: ssFailed), now * 1000, t.step.run_id, int(t.step.seq), attempt],
+          ["UPDATE run_live SET dirty = 1 WHERE run_id = ?", t.step.run_id]])
         # the shim could not hand over its artifacts or its log: they are on the run's volume, to be fetched when the controller is told to (core/drains.nim)
         c.noteUndelivered(t.step.run_id, int(t.step.seq), attempt, reason, int(t.exit_code), now)
       except RqError as e:
@@ -660,23 +674,24 @@ proc watchdogPass*(c: var RqClient; profileId: string; coreStartedAt: int64) =
   if now mod 60 < 6: audit.prune(c, now)          # about once a minute: the audit keeps 90 days (core/audit.nim)
   c.settle(now)       # locks of jobs: what a run that has ended held is let go, and the lists are looked at (core/joblocks.nim)
   # the profile of a step is that of its run's organisation (SHD-007): its liveness_timeout and retry policy
-  let r = c.query(%*[["SELECT s.run_id, s.ordinal, s.attempt, s.state, s.claimed_at, s.shim_n, s.shim_seen_at, COALESCE(r.profile_id, ''), s.shim_phase, s.shim_json " &
+  let r = c.query(%*[["SELECT s.run_id, s.ordinal, s.attempt, s.state, s.claimed_at / 1000, COALESCE(r.profile_id, '') " &
     "FROM steps s LEFT JOIN runs r ON r.id = s.run_id WHERE s.state IN (?, ?)", protoName(ssStarting), protoName(ssRunning)]])
   let rows = r["results"][0]{"values"}
   if rows == nil: return
   for row in rows:
-    let rowProfile = if row[7].getStr.len > 0: row[7].getStr else: profileId
+    let rowProfile = if row[5].getStr.len > 0: row[5].getStr else: profileId
+    let sm = shimGet(row[0].getStr, row[1].getInt, row[2].getInt)        # the state of the shim is in the memory of the core (core/shimmem.nim): empty after a restart, which `coreStartedAt` makes up for
     let settings = loadSettings(c, rowProfile)
     let policy = loadPolicy(c, rowProfile)
     let st = if row[3].getStr == protoName(ssRunning): ssRunning else: ssStarting
     # The shim's heartbeats (a log batch every 5 s) are not written to rqlite (RUN-002): the database holds the time of its last *event*, which for a command
     # that runs a long time is the start. The heartbeats are in the component registry, in memory, and count as signs of life too (RUN-016, RUN-017).
     let heartbeat = int64(registryLastSeen("shim", row[0].getStr & "/" & $row[1].getInt & "/" & $row[2].getInt))
-    let verdict = liveness.judge(StepLiveness(state: st, claimedAt: row[4].getBiggestInt, shimN: row[5].getInt,
-                                              shimSeenAt: max(row[6].getBiggestInt, heartbeat)), now, coreStartedAt, settings.livenessTimeout)
+    let verdict = liveness.judge(StepLiveness(state: st, claimedAt: row[4].getBiggestInt, shimN: sm.n,
+                                              shimSeenAt: max(sm.seenAt, heartbeat)), now, coreStartedAt, settings.livenessTimeout)
     var stoppedFromOutside = false
-    if verdict == lOk and row[8].getStr == "done" and now - row[6].getBiggestInt >= terminatedGrace:
-      let sh = try: fromJson(parseJson(row[9].getStr)) except CatchableError: none(ShimState)
+    if verdict == lOk and sm.phase == "done" and now - sm.seenAt >= terminatedGrace:
+      let sh = try: fromJson(parseJson(sm.json)) except CatchableError: none(ShimState)
       stoppedFromOutside = sh.isSome and sh.get.reason == "terminated"
     if verdict == lOk and not stoppedFromOutside: continue
     let reason = if verdict == lStartTimeout: "start_timeout" else: "outcome_unknown"
@@ -699,7 +714,7 @@ proc startEnv(c: var RqClient; runId: string; ordinal, attempt: int; claimedAt: 
         found = true
     if not found: result.add (k, v)
   if attempt != 1 or result.len == 0: return
-  let earlier = c.query(%*[["SELECT count(*) FROM steps WHERE run_id = ? AND claimed_at > 0 AND (claimed_at < ? OR (claimed_at = ? AND ordinal < ?))", runId, claimedAt, claimedAt, ordinal]])
+  let earlier = c.query(%*[["SELECT count(*) FROM steps WHERE run_id = ? AND claimed_at > 0 AND (claimed_at < ? OR (claimed_at = ? AND ordinal < ?))", runId, claimedAt * 1000, claimedAt * 1000, ordinal]])
   if earlier["results"][0]{"values"}[0][0].getInt > 0: return
   var names: seq[string]
   for (k, v) in result: names.add k
@@ -717,7 +732,7 @@ proc unwantedPods*(c: var RqClient; inventory: seq[PodInfo]): seq[StepRef] =
   var marks = ""
   for i in 0 ..< runs.len: marks.add(if i == 0: "?" else: ",?")
   var stmt = newJArray()
-  stmt.add %("SELECT run_id, ordinal, attempt, state, COALESCE(CAST(finished_at AS INTEGER), 0) FROM steps WHERE run_id IN (" & marks & ")")
+  stmt.add %("SELECT run_id, ordinal, attempt, state, finished_at / 1000 FROM steps WHERE run_id IN (" & marks & ")")
   for r in runs: stmt.add %r
   let q = c.query(%*[stmt])
   let rows = q["results"][0]{"values"}
@@ -758,7 +773,7 @@ const conductorDrainSeconds* = 30
 
 proc runCounts*(c: var RqClient; profileId: string): tuple[active, waiting: int] =
   ## the organisation's runs that are not over: those that were led before (they hold a place of pod_limit) and those that have not been led yet
-  let r = c.query(%*[["SELECT COUNT(CASE WHEN lease_attempt > 0 THEN 1 END), COUNT(*) FROM runs WHERE profile_id = ? AND state IN (?, ?)", profileId, protoName(rsQueued), protoName(rsRunning)]])
+  let r = c.query(%*[["SELECT COUNT(CASE WHEN l.lease_attempt > 0 THEN 1 END), COUNT(*) FROM runs r JOIN run_live l ON l.run_id = r.id WHERE r.profile_id = ? AND r.state IN (?, ?)", profileId, protoName(rsQueued), protoName(rsRunning)]])
   let vals = r["results"][0]{"values"}
   if vals != nil and vals.len > 0:
     result.active = vals[0][0].getInt
@@ -840,7 +855,8 @@ proc handlePoll*(c: var RqClient; defaultProfile, master: string; req: PollReque
   for pod in req.inventory:
     if pod.pod_reason.len > 0 or pod.pod_message.len > 0:
       # a Pod that has not started and says why (ImagePullBackOff, Unschedulable...): kept on the step, so that a start_timeout has its cause
-      discard c.execute(%*[["UPDATE steps SET pod_reason = ?, pod_message = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state IN (?, ?) " &
+      discard c.execute(%*[["UPDATE step_attempts SET pod_reason = ?, pod_message = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? " &
+        "AND EXISTS (SELECT 1 FROM steps s WHERE s.run_id = step_attempts.run_id AND s.ordinal = step_attempts.ordinal AND s.attempt = step_attempts.attempt AND s.state IN (?, ?)) " &
         "AND (pod_reason != ? OR pod_message != ?)", pod.pod_reason, pod.pod_message, pod.step.run_id, int(pod.step.seq), int(pod.step.attempt),
         protoName(ssStarting), protoName(ssRunning), pod.pod_reason, pod.pod_message]])
     if pod.shim_state_json.len > 0:
@@ -854,10 +870,10 @@ proc handlePoll*(c: var RqClient; defaultProfile, master: string; req: PollReque
     inc seq
   if gate.isOpen:
     if waitReasonSet.exchange(false):   # the gate (re)opened: queued steps no longer wait for the log circuit
-      discard c.execute(%*[["UPDATE steps SET wait_reason = NULL WHERE wait_reason = ?", reasonUnavailable]])
+      discard c.execute(%*[["UPDATE steps SET wait_reason = '' WHERE wait_reason = ?", reasonUnavailable]])
   else:
     # idempotent and cheap, and it also labels steps that were queued after the gate had already closed
-    discard c.execute(%*[["UPDATE steps SET wait_reason = ? WHERE state = ? AND wait_reason IS NULL",
+    discard c.execute(%*[["UPDATE steps SET wait_reason = ? WHERE state = ? AND wait_reason = ''",
       reasonUnavailable, protoName(ssPending)]])
     waitReasonSet.store(true)
   # 3. Hand out pending steps whose pause (not_before, after a lost attempt) is over, within the limits of the organisation (RUN-004):
@@ -867,8 +883,8 @@ proc handlePoll*(c: var RqClient; defaultProfile, master: string; req: PollReque
   if claim and gate.isOpen and profileId.len > 0 and req.free_pod_slots > 0:
     let now = getTime().toUnix()
     var pending: seq[Candidate]
-    let pr = c.query(%*[["SELECT id, run_id, priority, CAST(queued_at AS INTEGER) FROM steps WHERE state = ? AND profile_id = ? AND not_before <= ? " &
-      "ORDER BY priority DESC, queued_at LIMIT ?", protoName(ssPending), profileId, now, maxAdmissionCandidates]])
+    let pr = c.query(%*[["SELECT id, run_id, priority, created_at / 1000 FROM steps WHERE state = ? AND profile_id = ? AND not_before <= ? " &
+      "ORDER BY priority DESC, created_at LIMIT ?", protoName(ssPending), profileId, now * 1000, maxAdmissionCandidates]])
     let pv = pr["results"][0]{"values"}
     if pv != nil:
       for row in pv:
@@ -886,13 +902,18 @@ proc handlePoll*(c: var RqClient; defaultProfile, master: string; req: PollReque
       toClaim = admit(pending, inFlight, total, settings.podLimit, jobPodLimit(settings.podLimit, settings.jobPodLimitPercent), int(req.free_pod_slots))
   for stepId in toClaim:
     let claimedNow = getTime().toUnix()
-    let r = c.execute(%*[["UPDATE steps SET state = ?, controller_id = ?, claimed_at = ?, version = version + 1, " &
-      "pod_reason = CASE WHEN wait_reason = 'quota_exceeded' THEN '' ELSE pod_reason END, " &
-      "pod_message = CASE WHEN wait_reason = 'quota_exceeded' THEN '' ELSE pod_message END, " &
-      "wait_reason = CASE WHEN wait_reason = 'quota_exceeded' THEN NULL ELSE wait_reason END " &
-      "WHERE id = ? AND state = ? RETURNING run_id, ordinal, image, command, attempt, opts, profile, job_id",
-      protoName(ssStarting), req.session_id, claimedNow, stepId, protoName(ssPending)]])
-    let vals = r["results"][0]{"values"}
+    # one transaction: the row of the attempt (who has it; what a used-up quota said is forgotten) and the claim of the step. The first statement runs only if the step is still pending, so a
+    # step that another poll took first makes nothing here, and the second returns no row.
+    let r = c.execute(%*[
+      ["INSERT INTO step_attempts (run_id, ordinal, attempt, tenant_id, controller_id) SELECT run_id, ordinal, attempt, tenant_id, ? FROM steps WHERE id = ? AND state = ? " &
+       "ON CONFLICT(run_id, ordinal, attempt) DO UPDATE SET controller_id = excluded.controller_id, " &
+       "pod_reason = CASE WHEN (SELECT wait_reason FROM steps WHERE id = ?) = 'quota_exceeded' THEN '' ELSE step_attempts.pod_reason END, " &
+       "pod_message = CASE WHEN (SELECT wait_reason FROM steps WHERE id = ?) = 'quota_exceeded' THEN '' ELSE step_attempts.pod_message END",
+       req.session_id, stepId, protoName(ssPending), stepId, stepId],
+      ["UPDATE steps SET state = ?, claimed_at = ?, version = version + 1, wait_reason = CASE WHEN wait_reason = 'quota_exceeded' THEN '' ELSE wait_reason END " &
+       "WHERE id = ? AND state = ? RETURNING run_id, ordinal, image, command, attempt, opts, profile, job_id",
+       protoName(ssStarting), claimedNow * 1000, stepId, protoName(ssPending)]], transaction = true)
+    let vals = r["results"][1]{"values"}
     if vals == nil or vals.len == 0: continue    # another poll took it first
     let row = vals[0]
     # D-115: a deploy profile of the organisation is a `deploy` Pod run as the profile's account; the step is told the profile and, when it names one, the namespace it deploys into
@@ -957,7 +978,7 @@ proc decodeCheckResult*(payload: string): CheckResult = Protobuf.decode(cast[seq
 # ------------------------------------------------------------------ ExecutorChannel (executor <-> core)
 
 proc loadScript(c: var RqClient; runId: string): string =
-  let r = c.query(%*[["SELECT payload FROM run_journal WHERE run_id = ? AND seq = -1", runId]])
+  let r = c.query(%*[["SELECT b.source FROM runs r JOIN bundles b ON b.digest = r.bundle_digest WHERE r.id = ?", runId]])
   let vals = r["results"][0]{"values"}
   if vals != nil and vals.len > 0: vals[0][0].getStr else: ""
 
@@ -967,7 +988,7 @@ proc journalEntries(rows: seq[Row]): seq[JournalEntry] =
                             hash: cast[seq[byte]](r.hash))
 
 proc leaseStateOf(c: var RqClient; runId: string): LeaseState =
-  let r = c.query(%*[["SELECT lease_attempt, lease_until FROM runs WHERE id = ?", runId]])
+  let r = c.query(%*[["SELECT lease_attempt, lease_until / 1000 FROM run_live WHERE run_id = ?", runId]])
   let vals = r["results"][0]{"values"}
   if vals != nil and vals.len > 0: LeaseState(attempt: vals[0][0].getInt, until: vals[0][1].getBiggestInt) else: LeaseState()
 
@@ -977,18 +998,23 @@ proc takeRunLease*(c: var RqClient; master, runId, owner: string; versions: seq[
   let now = getTime().toUnix()
   let st = leaseStateOf(c, runId)
   if not canTake(st, now): return ""
-  let r = c.execute(%*[["UPDATE runs SET lease_attempt = lease_attempt + 1, lease_until = ?, lease_owner = ?, dirty = 0, " &
-    "state = '" & protoName(rsRunning) & "', updated_at = CASE WHEN state = '" & protoName(rsQueued) & "' THEN '" & $now & "' ELSE updated_at END, version = version + 1 " &
-    "WHERE id = ? AND lease_attempt = ? AND (lease_until = 0 OR lease_until < ?) AND state IN (?, ?) AND script_pending = 0 " &
-    (if versions.len > 0: "AND api_version IN (" & sqlVersionList(versions) & ") " else: "") & "RETURNING lease_attempt",
-    now + leaseTtlSeconds, owner, runId, st.attempt, now, protoName(rsQueued), protoName(rsRunning)]])
+  # two tables, one transaction: the lease is taken on the live row only against the attempt that was read, and the run is RUNNING only if that took (the second statement looks for the new attempt)
+  let api = if versions.len > 0: " AND api_version IN (" & sqlVersionList(versions) & ")" else: ""
+  let r = c.execute(%*[
+    ["UPDATE run_live SET lease_attempt = lease_attempt + 1, lease_until = ?, lease_owner = ?, dirty = 0 " &
+     "WHERE run_id = ? AND lease_attempt = ? AND (lease_until = 0 OR lease_until < ?) AND script_pending = 0 AND " &
+     "EXISTS (SELECT 1 FROM runs WHERE id = ? AND state IN (?, ?)" & api & ") RETURNING lease_attempt",
+     (now + leaseTtlSeconds) * 1000, owner, runId, st.attempt, now * 1000, runId, protoName(rsQueued), protoName(rsRunning)],
+    ["UPDATE runs SET state = ?, updated_at = CASE WHEN state = ? THEN ? ELSE updated_at END, version = version + 1 WHERE id = ? AND state IN (?, ?) " &
+     "AND EXISTS (SELECT 1 FROM run_live WHERE run_id = ? AND lease_owner = ? AND lease_attempt = ?)",
+     protoName(rsRunning), protoName(rsQueued), now * 1000, runId, protoName(rsQueued), protoName(rsRunning), runId, owner, st.attempt + 1]], transaction = true)
   let vals = r["results"][0]{"values"}
   if vals == nil or vals.len == 0: "" else: leaseToken(master, runId, vals[0][0].getInt)
 
 proc activeRuns*(c: var RqClient; profileId: string): int =
   ## the runs of an organisation that have been led and are not over: they hold a place of `pod_limit` (docs/conductors.md section 4), whether a
   ## conductor has them this moment or they wait for a step
-  let r = c.query(%*[["SELECT COUNT(*) FROM runs WHERE profile_id = ? AND state = ? AND lease_attempt > 0", profileId, protoName(rsRunning)]])
+  let r = c.query(%*[["SELECT COUNT(*) FROM runs r JOIN run_live l ON l.run_id = r.id WHERE r.profile_id = ? AND r.state = ? AND l.lease_attempt > 0", profileId, protoName(rsRunning)]])
   let vals = r["results"][0]{"values"}
   if vals != nil and vals.len > 0: vals[0][0].getInt else: 0
 
@@ -1001,8 +1027,10 @@ proc grantLease*(c: var RqClient; master, candidate, owner: string; versions: se
   let v = c.verifyJournal(candidate)
   if v.check.verdict == cvBroken:
     stderr.writeLine "core: the journal of run " & candidate & " is corrupt: " & v.check.why & "; the run ends"
-    discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, fail_code = 'journal_corrupt', fail_message = ?, lease_until = 0 " &
-      "WHERE id = ? AND state IN (?, ?)", protoName(rsInfrastructureError), $getTime().toUnix(), v.check.why, candidate, protoName(rsQueued), protoName(rsRunning)]])
+    let endedAt = getTime().toUnix() * 1000
+    discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = 'journal_corrupt', fail_message = ? " &
+      "WHERE id = ? AND state IN (?, ?)", protoName(rsInfrastructureError), endedAt, endedAt, v.check.why, candidate, protoName(rsQueued), protoName(rsRunning)],
+      ["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", candidate]], transaction = true)
     return none(LeaseGranted)
   let vr = c.query(%*[["SELECT api_version, source_repository, source_commit, source_path, source_base FROM runs WHERE id = ?", candidate]])["results"][0]{"values"}
   var given = runParams(c, candidate).mapIt(ParamsEntry(key: it[0], value: it[1]))
@@ -1019,10 +1047,10 @@ proc leaseForConductor*(c: var RqClient; profileId, master, owner: string; versi
   ## organisation's own runs, only of the host API versions the conductor can run.
   if places <= 0: return
   # one look at what is free: the runs that were led before come first. When nothing is free (the usual case) that is the only query.
-  let r = c.query(%*[["SELECT id, lease_attempt FROM runs WHERE state IN (?, ?) AND script_pending = 0 AND (lease_until = 0 OR lease_until < ?) AND profile_id = ? " &
-    (if versions.len > 0: "AND api_version IN (" & sqlVersionList(versions) & ") " else: "") & "AND (dirty = 1 OR id NOT IN " &
-    "(SELECT run_id FROM steps WHERE state IN (?, ?, ?))) AND id NOT IN (SELECT run_id FROM lock_waiters) ORDER BY (lease_attempt > 0) DESC, created_at LIMIT ?",
-    protoName(rsQueued), protoName(rsRunning), getTime().toUnix(), profileId, protoName(ssPending), protoName(ssStarting), protoName(ssRunning), places]])
+  let r = c.query(%*[["SELECT r.id, l.lease_attempt FROM runs r JOIN run_live l ON l.run_id = r.id WHERE r.state IN (?, ?) AND l.script_pending = 0 AND (l.lease_until = 0 OR l.lease_until < ?) AND r.profile_id = ? " &
+    (if versions.len > 0: "AND r.api_version IN (" & sqlVersionList(versions) & ") " else: "") & "AND (l.dirty = 1 OR r.id NOT IN " &
+    "(SELECT run_id FROM steps WHERE state IN (?, ?, ?))) AND r.id NOT IN (SELECT run_id FROM lock_waiters) ORDER BY (l.lease_attempt > 0) DESC, r.created_at LIMIT ?",
+    protoName(rsQueued), protoName(rsRunning), getTime().toUnix() * 1000, profileId, protoName(ssPending), protoName(ssStarting), protoName(ssRunning), places]])
   var led, fresh: seq[string]
   let vals = r["results"][0]{"values"}
   if vals != nil:
@@ -1052,8 +1080,8 @@ proc checkCaller(c: var RqClient; master, runId, token: string): tuple[ok: bool,
   case checkLease(master, runId, token, st, now)
   of lvOk:
     if renewDue(st, now):
-      discard c.execute(%*[["UPDATE runs SET lease_until = ? WHERE id = ? AND lease_attempt = ? AND lease_until != 0",
-        now + leaseTtlSeconds, runId, st.attempt]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = ? WHERE run_id = ? AND lease_attempt = ? AND lease_until != 0",
+        (now + leaseTtlSeconds) * 1000, runId, st.attempt]])
     (true, st.attempt, "")
   of lvForged: (false, 0, "the lease token is not this run's")
   of lvStale: (false, 0, "another executor has taken the run since")
@@ -1061,7 +1089,7 @@ proc checkCaller(c: var RqClient; master, runId, token: string): tuple[ok: bool,
 
 proc giveBackLease(c: var RqClient; runId: string; attempt: int) =
   ## the executor suspends or ends the run: the next one may take it at once
-  discard c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ? AND lease_attempt = ?", runId, attempt]])
+  discard c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ? AND lease_attempt = ?", runId, attempt]])
 
 proc cancelStepByDecision*(c: var RqClient; runId: string; ordinal: int; by: string): bool =
   ## fail_fast: the step is ABORTED (a step that waits is never handed out, one that runs is told to stop) and its record in the journal, `~canceled:<by>`, is the answer the script
@@ -1069,7 +1097,7 @@ proc cancelStepByDecision*(c: var RqClient; runId: string; ordinal: int; by: str
   let pl = c.query(%*[["SELECT j.key || char(9) || s.image || char(9) || s.profile || char(9) || s.opts || char(9) || s.command " &
     "FROM steps s JOIN jobs j ON j.id = s.job_id WHERE s.run_id = ? AND s.ordinal = ?", runId, ordinal]])["results"][0]{"values"}
   if pl == nil or pl.len == 0: return false
-  let now = $getTime().toUnix()
+  let now = getTime().toUnix() * 1000
   try:
     c.appendRow(runId, stepJournalKey(c, runId, ordinal), "job_sh", pl[0][0].getStr, "~canceled:" & by, alongside = %*[
       ["UPDATE steps SET state = ?, finished_at = ?, version = version + 1 WHERE run_id = ? AND ordinal = ? AND state IN (?, ?, ?)",
@@ -1295,7 +1323,7 @@ proc handleCall*(c: var RqClient; co: Core; req: HostCall; master: string): Exec
   let profile = if parts.len > 2: parts[2] else: ""
   let opts = if parts.len > 3: parts[3] else: ""
   let cmd = if parts.len > 4: parts[4] else: ""
-  let now = $getTime().toUnix()
+  let now = getTime().toUnix()
   let profileId = profileOfRun(c, req.run_id, co.profileId)    # the profile of the run's organisation (SHD-007)
   if profile in ["build", "deploy"] or profile.isDeployKind:
     # the build profile (D-42): a build Pod in the organisation's own namespace, made by its controller; the shard must allow it
@@ -1368,8 +1396,8 @@ proc handleCall*(c: var RqClient; co: Core; req: HostCall; master: string): Exec
     let missing = missingSecrets(c.visibleSecrets(ov[0][0].getStr, ov[0][1].getStr), wantedSecrets, trusted = ov[0][2].getInt > 0)
     if missing.len > 0: return fail("this run has no secret " & missing.join(", ") & ": it is not set for the project, the groups above it or the organisation (PUT /api/v1/organizations/{slug}/secrets/{NAME}, or .../projects/{path}/secrets/{NAME}), or it is protected and the run is not on a protected ref")
   try:
-    discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, ?, ?, ?)",
-      schema.newId(), req.run_id, jobKey, protoName(ssRunning), profileId]])
+    discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) SELECT ?, tenant_id, ?, ?, ?, ? FROM runs WHERE id = ?",
+      schema.newId(), req.run_id, jobKey, protoName(ssRunning), profileId, req.run_id]])
   except RqError:
     discard   # already exists (a later step of the same job): fine, jobs.key is unique per (run_id, key, attempt)
   let jr = c.query(%*[["SELECT id FROM jobs WHERE run_id = ? AND key = ?", req.run_id, jobKey]])
@@ -1377,9 +1405,9 @@ proc handleCall*(c: var RqClient; co: Core; req: HostCall; master: string): Exec
   # OR IGNORE: the same call twice (two executors met the same run during a rollout, or one asked again after a lost answer) is one step, not a crash of the core
   # the number of the step is the one the executor gave it from its table; its record in the journal is found by the key `s<number>`
   let number = int(req.step_no)
-  discard c.execute(%*[["INSERT OR IGNORE INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, profile, queued_at) " &
-    "VALUES (?, ?, ?, ?, 'sh', ?, ?, ?, ?, ?, ?, ?)",
-    schema.newId(), req.run_id, jobId, number, protoName(ssPending), profileId, image, cmd, opts, profile, now]])
+  discard c.execute(%*[["INSERT OR IGNORE INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, profile, created_at) " &
+    "SELECT ?, tenant_id, ?, ?, ?, 'sh', ?, ?, ?, ?, ?, ?, ? FROM runs WHERE id = ?",
+    schema.newId(), req.run_id, jobId, number, protoName(ssPending), profileId, image, cmd, opts, profile, now * 1000, req.run_id]])
   kickProfile(profileId)       # the push channel hands it to the organisation's controller at once
   # pending (`suspended`): the step waits or runs. The lease stays with the executor, which goes on with its other branches and gives it back with `park` when none can
   # (docs/parallel.md section 6); the end of the step marks the run dirty, and the run is leased again.
@@ -1389,15 +1417,19 @@ proc handleCall*(c: var RqClient; co: Core; req: HostCall; master: string): Exec
 proc handleFinish*(c: var RqClient; req: FinishRun; master: string): ExecutorResponse =
   let caller = checkCaller(c, master, req.run_id, req.lease_token)
   if not caller.ok: return leaseLost(caller.why)
-  let now = $getTime().toUnix()
-  # why a run did not succeed is kept with it (the API shows it as `failure`): the script's error, the parameter that was refused, the limit
-  discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1, fail_code = ?, fail_message = ? WHERE id = ?",
+  let now = getTime().toUnix() * 1000
+  # why a run did not succeed is kept with it (the API shows it as `failure`): the script's error, the parameter that was refused, the limit. The totals of the steps and the tip of the journal
+  # are kept with the result: the list of runs reads them, and the archive of the run is checked against the tip (docs/database.md, 5.3 and 5.5)
+  discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = ?, fail_message = ?, " &
+    "steps_total = (SELECT count(*) FROM steps WHERE run_id = ?), steps_failed = (SELECT count(*) FROM steps WHERE run_id = ? AND state IN (?, ?, ?)), " &
+    "journal_tip = COALESCE((SELECT journal_tip FROM run_live WHERE run_id = ?), '') WHERE id = ?",
     protoName(case req.state
               of RUN_STATE_OK: rsOk
               of RUN_STATE_FAILED: rsFailed
-              else: rsInfrastructureError), now,
+              else: rsInfrastructureError), now, now,
     (if req.state == RUN_STATE_OK: "" else: req.code[0 ..< min(req.code.len, 64)]),
-    (if req.state == RUN_STATE_OK: "" else: req.message[0 ..< min(req.message.len, maxFailMessage)]), req.run_id]])
+    (if req.state == RUN_STATE_OK: "" else: req.message[0 ..< min(req.message.len, maxFailMessage)]),
+    req.run_id, req.run_id, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut), req.run_id, req.run_id]])
   giveBackLease(c, req.run_id, caller.attempt)
   c.releaseRun(req.run_id, getTime().toUnix())          # a run that has ended holds no lock of a job (core/joblocks.nim)
   ExecutorResponse(header: Header(protocol: 1), body: ExecutorResponseBody(kind: ExecutorResponseBodyKind.result,

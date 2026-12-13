@@ -59,11 +59,11 @@ proc statusTargetOf*(c: var RqClient; groupId: string): StatusTarget =
 proc setStatusTarget*(c: var RqClient; groupId: string; j: JsonNode): string =
   ## "" when saved; JNull clears it
   if j == nil or j.kind == JNull:
-    discard c.execute(%*[["UPDATE groups SET status_target = '' WHERE id = ?", groupId]])
+    discard c.execute(%*[["UPDATE group_policy SET status_target = '' WHERE group_id = ?", groupId]])
     return
   let p = parseStatusTarget(j)
   if p.error.len > 0: return p.error
-  discard c.execute(%*[["UPDATE groups SET status_target = ? WHERE id = ?", $(%*{"provider": p.target.provider, "repository": p.target.repository, "secret": p.target.secret, "api_url": p.target.apiUrl, "webhook_secret": p.target.webhookSecret}), groupId]])
+  discard c.execute(%*[["UPDATE group_policy SET status_target = ? WHERE group_id = ?", $(%*{"provider": p.target.provider, "repository": p.target.repository, "secret": p.target.secret, "api_url": p.target.apiUrl, "webhook_secret": p.target.webhookSecret}), groupId]])
 
 func viewOf*(t: StatusTarget): JsonNode =
   if t.provider.len == 0: newJNull() else: %*{"provider": t.provider, "repository": t.repository, "secret": t.secret, "api_url": t.apiUrl, "webhook_secret": t.webhookSecret}
@@ -114,9 +114,9 @@ var retryAt {.threadvar.}: Table[string, int64]
 proc syncStatuses*(rqliteUrl: string; now: int64): int =
   ## One look: every run of a project that tells a host, whose state is not the one told last, is told. Returns how many were told.
   var c = newRq(rqliteUrl)
-  let rows = c.query(%*[["SELECT r.id, r.state, r.source_commit, r.source_path, r.fail_message, r.tenant_id, r.group_id, g.status_target, r.approval_required, " &
-    "(SELECT count(*) FROM run_approvals a WHERE a.run_id = r.id AND a.decision = 'approve') FROM runs r JOIN groups g ON g.id = r.group_id " &
-    "WHERE g.status_target <> '' AND r.source_repository <> '' AND r.status_sent <> r.state AND CAST(r.created_at AS INTEGER) > ? ORDER BY r.id LIMIT 50", now - statusWindowSeconds]])["results"][0]{"values"}
+  let rows = c.query(%*[["SELECT r.id, r.state, r.source_commit, r.source_path, r.fail_message, r.tenant_id, r.group_id, gp.status_target, r.approval_required, " &
+    "(SELECT count(*) FROM run_approvals a WHERE a.run_id = r.id AND a.decision = 'approve') FROM runs r JOIN groups g ON g.id = r.group_id JOIN group_policy gp ON gp.group_id = g.id JOIN run_live l ON l.run_id = r.id " &
+    "WHERE gp.status_target <> '' AND r.source_repository <> '' AND l.status_sent <> r.state AND r.created_at > ? ORDER BY r.id LIMIT 50", (now - statusWindowSeconds) * 1000]])["results"][0]{"values"}
   if rows == nil: return
   let vk = vaultKek()
   let ui = getEnv("CINIM_UI_URL").strip(leading = false, chars = {'/'})
@@ -139,7 +139,7 @@ proc syncStatuses*(rqliteUrl: string; now: int64): int =
       continue
     let told = postStatus(target, tokens[tk], sha, st.code, st.text, "cinim/" & v[3].getStr, (if ui.len > 0: ui & "/runs/" & id else: ""))
     if told.ok:
-      discard c.execute(%*[["UPDATE runs SET status_sent = ? WHERE id = ?", v[1].getStr, id]])
+      discard c.execute(%*[["UPDATE run_live SET status_sent = ? WHERE run_id = ?", v[1].getStr, id]])
       retryAt.del id
       inc result
     else:

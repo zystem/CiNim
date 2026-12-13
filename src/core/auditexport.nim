@@ -55,7 +55,7 @@ proc parseSink*(name: string; j: JsonNode): tuple[sink: Sink, error: string] =
 
 proc putSink*(c: var RqClient; s: Sink; fromStart: bool) =
   ## a new sink starts at the newest event (`fromStart` false) or at the oldest (true); a sink that exists keeps its cursor
-  let top = c.query(%*[["SELECT COALESCE(max(id), 0) FROM audit_log"]])["results"][0]{"values"}[0][0].getBiggestInt
+  let top = c.query(%*[["SELECT COALESCE(max(seq), 0) FROM audit_events"]])["results"][0]{"values"}[0][0].getBiggestInt
   discard c.execute(%*[["INSERT INTO audit_sinks (name, url, token_env, enabled, cursor) VALUES (?, ?, ?, ?, ?) " &
     "ON CONFLICT(name) DO UPDATE SET url = excluded.url, token_env = excluded.token_env, enabled = excluded.enabled", s.name, s.url, s.tokenEnv, (if s.enabled: 1 else: 0), (if fromStart: 0'i64 else: top)]])
 
@@ -66,7 +66,7 @@ proc listSinks*(c: var RqClient): seq[Sink] =
   let v = c.query(%*[["SELECT name, url, token_env, enabled, cursor, last_ok_at, last_error FROM audit_sinks ORDER BY name"]])["results"][0]{"values"}
   if v != nil:
     for r in v:
-      result.add Sink(name: r[0].getStr, url: r[1].getStr, tokenEnv: r[2].getStr, enabled: r[3].getInt > 0, cursor: r[4].getBiggestInt, lastOkAt: r[5].getBiggestInt, lastError: r[6].getStr)
+      result.add Sink(name: r[0].getStr, url: r[1].getStr, tokenEnv: r[2].getStr, enabled: r[3].getInt > 0, cursor: r[4].getBiggestInt, lastOkAt: r[5].getBiggestInt div 1000, lastError: r[6].getStr)
 
 func view*(s: Sink): JsonNode =
   result = %*{"name": s.name, "url": s.url, "kind": sinkKind(s.url), "enabled": s.enabled, "cursor": s.cursor, "last_ok_at": s.lastOkAt}
@@ -79,7 +79,7 @@ type Event* = object
   severity*: int
 
 proc eventsAfter*(c: var RqClient; after: int64; limit: int): seq[Event] =
-  let v = c.query(%*[["SELECT id, at, actor, action, target, outcome, detail, before <> '' OR after <> '' FROM audit_log WHERE id > ? ORDER BY id LIMIT ?", after, max(1, min(limit, maxBatch))]])["results"][0]{"values"}
+  let v = c.query(%*[["SELECT seq, at / 1000, actor, action, resource, outcome, detail, before <> '' OR after <> '' FROM audit_events WHERE seq > ? ORDER BY seq LIMIT ?", after, max(1, min(limit, maxBatch))]])["results"][0]{"values"}
   if v == nil: return
   for r in v:
     var e = %*{"id": r[0].getBiggestInt, "time": fromUnix(r[1].getBiggestInt).utc.format("yyyy-MM-dd'T'HH:mm:ss'Z'"), "at": r[1].getBiggestInt, "source": "cinim", "type": "audit",
@@ -141,7 +141,7 @@ proc deliverAudit*(rqliteUrl: string; now: int64): int =
         for e in events: lines.add syslogLine(e, host)
         sendSyslog(s.url, lines)
     if err.len == 0:
-      discard c.execute(%*[["UPDATE audit_sinks SET cursor = ?, last_ok_at = ?, last_error = '' WHERE name = ?", events[^1].id, now, s.name]])
+      discard c.execute(%*[["UPDATE audit_sinks SET cursor = ?, last_ok_at = ?, last_error = '' WHERE name = ?", events[^1].id, now * 1000, s.name]])
       result += events.len
     else:
       discard c.execute(%*[["UPDATE audit_sinks SET last_error = ? WHERE name = ?", err[0 ..< min(err.len, 200)], s.name]])

@@ -79,7 +79,7 @@ proc visibleSecrets*(c: var RqClient; tenantId, groupId: string): Table[string, 
   var marks: seq[string]
   var stmt = newJArray()
   for _ in chain: marks.add "?"
-  stmt.add %("SELECT group_id, name, version, protected FROM step_secrets WHERE tenant_id = ? AND group_id IN (" & marks.join(",") & ")")
+  stmt.add %("SELECT group_id, name, version, protected FROM secrets WHERE tenant_id = ? AND group_id IN (" & marks.join(",") & ")")
   stmt.add %tenantId
   for g in chain: stmt.add %g.id
   let vals = c.query(%*[stmt])["results"][0]{"values"}
@@ -92,10 +92,10 @@ proc visibleSecrets*(c: var RqClient; tenantId, groupId: string): Table[string, 
 proc listStepSecrets*(c: var RqClient; tenantId: string; groupId = ""): JsonNode =
   ## names, versions and the time of the last change of the secrets held exactly here (the organisation, or one group); never a value
   result = newJArray()
-  let r = c.query(%*[["SELECT name, version, updated_at, protected FROM step_secrets WHERE tenant_id = ? AND group_id = ? ORDER BY name", tenantId, groupId]])
+  let r = c.query(%*[["SELECT name, version, updated_at, protected FROM secrets WHERE tenant_id = ? AND group_id = ? ORDER BY name", tenantId, groupId]])
   let vals = r["results"][0]{"values"}
   if vals != nil:
-    for v in vals: result.add %*{"name": v[0].getStr, "version": v[1].getInt, "updated_at": v[2].getBiggestInt, "protected": v[3].getInt > 0}
+    for v in vals: result.add %*{"name": v[0].getStr, "version": v[1].getInt, "updated_at": v[2].getBiggestInt div 1000, "protected": v[3].getInt > 0}
 
 proc effectiveSecrets*(c: var RqClient; tenantId, groupId: string): JsonNode =
   ## what a run of this project can ask for, and where each secret comes from (`scope`: the path of the group, "" for the organisation)
@@ -107,7 +107,7 @@ proc effectiveSecrets*(c: var RqClient; tenantId, groupId: string): JsonNode =
   for n in names: result.add %*{"name": n, "version": seen[n].version, "scope": seen[n].scope, "protected": seen[n].protected}
 
 proc forgetStepSecret*(c: var RqClient; tenantId, name: string; groupId = ""): bool =
-  let r = c.execute(%*[["DELETE FROM step_secrets WHERE tenant_id = ? AND group_id = ? AND name = ?", tenantId, groupId, name]])
+  let r = c.execute(%*[["DELETE FROM secrets WHERE tenant_id = ? AND group_id = ? AND name = ?", tenantId, groupId, name]])
   r["results"][0]{"rows_affected"}.getInt > 0
 
 proc missingSecrets*(have: Table[string, SecretInfo]; wanted: seq[string]; trusted = true): seq[string] =

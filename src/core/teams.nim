@@ -76,7 +76,7 @@ proc putTeam*(c: var RqClient; tenantId, name: string; j: JsonNode; now: int64):
   discard keepLdap
   let normalised = if groupDn.len > 0: normDn(groupDn) else: ""
   if have.len == 0:
-    discard c.execute(%*[["INSERT INTO teams (id, tenant_id, name, description, group_dn, server_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", newId(), tenantId, name, desc, normalised, serverId, now]])
+    discard c.execute(%*[["INSERT INTO teams (id, tenant_id, name, description, group_dn, server_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", newId(), tenantId, name, desc, normalised, serverId, now * 1000]])
     return ("", 0, true)
   discard c.execute(%*[["UPDATE teams SET description = ?, group_dn = ?, server_id = ? WHERE id = ?", desc, normalised, serverId, have]])
   ("", 0, false)
@@ -98,7 +98,7 @@ proc addTeamMember*(c: var RqClient; tenantId, name, user: string): tuple[error:
   if not c.userRoles(user).found: return ("no such user: " & user, 404)
   if c.query(%*[["SELECT count(*) FROM team_members WHERE team_id = ?", id]])["results"][0]["values"][0][0].getInt >= maxMembersPerTeam:
     return ("at most " & $maxMembersPerTeam & " members per team", 409)
-  discard c.execute(%*[["INSERT INTO team_members (team_id, user_name, source) VALUES (?, ?, '') ON CONFLICT(team_id, user_name) DO UPDATE SET source = ''", id, user]])
+  discard c.execute(%*[["INSERT INTO team_members (team_id, tenant_id, user_name, source) SELECT id, tenant_id, ?, '' FROM teams WHERE id = ? ON CONFLICT(team_id, user_name) DO UPDATE SET source = ''", user, id]])
   ("", 0)
 
 proc removeTeamMember*(c: var RqClient; tenantId, name, user: string): tuple[found: bool, error: string] =

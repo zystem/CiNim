@@ -6,7 +6,7 @@
 import std/json
 import std/options
 import ../common/[rqlite, shimstate, stepenv]
-import objectstore
+import objectstore, shimmem
 
 const
   retryAfter* = 120               ## seconds before a drain that failed for a reason that may pass is ordered again
@@ -25,13 +25,14 @@ proc noteUndelivered*(c: var RqClient; runId: string; ordinal, attempt: int; rea
   ## What exactly is read from the shim's own account, which the Pod log carries (shimstate.nim: `logs` and `arts` say what became of each; D-53); when that is not
   ## there, from the reason and from what the step declared. A command that failed put no artifacts (the shim puts them only after a success): only its log is to be fetched.
   if reason notin ["logs_undelivered", "artifacts_undelivered"]: return
-  let r = c.query(%*[["SELECT profile_id, image, opts, shim_json, job_id FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ?", runId, ordinal, attempt]])
+  let r = c.query(%*[["SELECT profile_id, image, opts, '', job_id FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ?", runId, ordinal, attempt]])
   let v = r["results"][0]{"values"}
   if v == nil or v.len == 0: return
   let declared = artifactDecl(v[0][2].getStr).upload.len > 0
   var shim = none(ShimState)
-  if v[0][3].getStr.len > 0:
-    shim = try: fromJson(parseJson(v[0][3].getStr)) except CatchableError: none(ShimState)
+  let shimText = shimGet(runId, ordinal, attempt).json
+  if shimText.len > 0:
+    shim = try: fromJson(parseJson(shimText)) except CatchableError: none(ShimState)
   let logsState = if shim.isSome: shim.get.logs else: lsNone
   let artsState = if shim.isSome: shim.get.artifacts else: asNone
   let logs = reason == "logs_undelivered" or logsState == lsUndelivered
@@ -39,14 +40,14 @@ proc noteUndelivered*(c: var RqClient; runId: string; ordinal, attempt: int; rea
   let arts = succeeded and (artsState == asUndelivered or reason == "artifacts_undelivered" or
              (reason == "logs_undelivered" and declared and artsState notin {asDelivered, asFailed}))
   if not arts and not logs: return
-  discard c.execute(%*[["INSERT OR IGNORE INTO step_drains (run_id, ordinal, attempt, profile_id, image, volume, artifacts, logs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    runId, ordinal, attempt, v[0][0].getStr, v[0][1].getStr, (if isolatedWorkspace(v[0][2].getStr): v[0][4].getStr else: ""), (if arts: 1 else: 0), (if logs: 1 else: 0), now, now]])
+  discard c.execute(%*[["INSERT OR IGNORE INTO step_drains (run_id, ordinal, attempt, tenant_id, profile_id, image, volume, artifacts, logs, created_at, updated_at) SELECT ?, ?, ?, tenant_id, ?, ?, ?, ?, ?, ?, ? FROM runs WHERE id = ?",
+    runId, ordinal, attempt, v[0][0].getStr, v[0][1].getStr, (if isolatedWorkspace(v[0][2].getStr): v[0][4].getStr else: ""), (if arts: 1 else: 0), (if logs: 1 else: 0), now * 1000, now * 1000, runId]])
 
 proc dueDrains*(c: var RqClient; profileId: string; now: int64): seq[DrainRow] =
   ## the drains of this organisation to order now: pending, not waiting for a retry; the ones older than a day are given up here
-  discard c.execute(%*[["UPDATE step_drains SET state = 'failed', detail = 'given up after a day', updated_at = ? WHERE state = 'pending' AND created_at < ?", now, now - giveUpAfter]])
+  discard c.execute(%*[["UPDATE step_drains SET state = 'failed', detail = 'given up after a day', updated_at = ? WHERE state = 'pending' AND created_at < ?", now * 1000, (now - giveUpAfter) * 1000]])
   let r = c.query(%*[["SELECT run_id, ordinal, attempt, image, artifacts, logs, volume FROM step_drains WHERE profile_id = ? AND state = 'pending' AND next_at <= ? ORDER BY created_at LIMIT ?",
-    profileId, now, maxOrders]])
+    profileId, now * 1000, maxOrders]])
   let vals = r["results"][0]{"values"}
   if vals == nil: return
   for row in vals:
@@ -55,12 +56,12 @@ proc dueDrains*(c: var RqClient; profileId: string; now: int64): seq[DrainRow] =
 proc recordDrained*(c: var RqClient; runId: string; ordinal, attempt: int; ok, final: bool; detail: string; now: int64) =
   ## what the controller said of an order: done, given up for good, or (neither) tried and to be tried again later
   if ok:
-    discard c.execute(%*[["UPDATE step_drains SET state = 'done', detail = '', updated_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = 'pending'", now, runId, ordinal, attempt]])
+    discard c.execute(%*[["UPDATE step_drains SET state = 'done', detail = '', updated_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = 'pending'", now * 1000, runId, ordinal, attempt]])
   elif final:
-    discard c.execute(%*[["UPDATE step_drains SET state = 'failed', detail = ?, updated_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = 'pending'", detail, now, runId, ordinal, attempt]])
+    discard c.execute(%*[["UPDATE step_drains SET state = 'failed', detail = ?, updated_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = 'pending'", detail, now * 1000, runId, ordinal, attempt]])
   else:
     discard c.execute(%*[["UPDATE step_drains SET tries = tries + 1, next_at = ?, detail = ?, updated_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = 'pending'",
-      now + retryAfter, detail, now, runId, ordinal, attempt]])
+      (now + retryAfter) * 1000, detail, now * 1000, runId, ordinal, attempt]])
 
 proc isDraining*(c: var RqClient; runId: string; ordinal, attempt: int): bool =
   ## the files of this attempt are being fetched for it: the ArtifactIngest takes them although the step has ended

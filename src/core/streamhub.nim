@@ -129,8 +129,9 @@ proc requeueUnacked(h: var Hub; p: Peer) =
     for cmd in w.commands:
       if cmd.body.kind != CommandBodyKind.start: continue
       let st = cmd.body.start.step
-      discard h.c.execute(%*[["UPDATE steps SET state = ?, controller_id = NULL, version = version + 1 WHERE run_id = ? AND ordinal = ? AND attempt = ? " &
-        "AND state = ? AND controller_id = ?", protoName(ssPending), st.run_id, int(st.seq), int(st.attempt), protoName(ssStarting), p.session]])
+      discard h.c.execute(%*[["UPDATE steps SET state = ?, version = version + 1 WHERE run_id = ? AND ordinal = ? AND attempt = ? " &
+        "AND state = ? AND EXISTS (SELECT 1 FROM step_attempts a WHERE a.run_id = steps.run_id AND a.ordinal = steps.ordinal AND a.attempt = steps.attempt AND a.controller_id = ?)",
+        protoName(ssPending), st.run_id, int(st.seq), int(st.attempt), protoName(ssStarting), p.session]])
       count(mRequeuedSteps)
 
 proc dropPeer(h: var Hub; session: string; reason: string) =
@@ -227,9 +228,9 @@ proc giveBackLeases(h: var Hub; c: Cond; unackedOnly: bool) =
     for s in c.outbox.unacked:
       if s.kind != "conductor.lease": continue
       let g = try: decodeLeaseGranted(s.payload) except CatchableError: continue
-      discard h.c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ? AND lease_attempt = ? AND lease_owner = ?", g.run_id, attemptOfToken(g.lease_token), c.id]])
+      discard h.c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ? AND lease_attempt = ? AND lease_owner = ?", g.run_id, attemptOfToken(g.lease_token), c.id]])
   else:
-    discard h.c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE lease_owner = ? AND state = ? AND lease_until != 0", c.id, protoName(rsRunning)]])
+    discard h.c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE lease_owner = ? AND lease_until != 0 AND run_id IN (SELECT id FROM runs WHERE state = ?)", c.id, protoName(rsRunning)]])
 
 proc dropCond(h: var Hub; session, reason: string) =
   if session in h.conds:
@@ -287,7 +288,7 @@ proc onHello(h: var Hub; routingId: string; f: StreamFrame) =
     # runs the core thinks this conductor holds and that it does not hold any more (it restarted) are given back at once
     var held = ""
     for r in hello.held_runs: held.add "'" & r.replace("'", "") & "',"
-    discard h.c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE lease_owner = ? AND state = ? AND lease_until != 0 AND id NOT IN (" &
+    discard h.c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE lease_owner = ? AND lease_until != 0 AND run_id IN (SELECT id FROM runs WHERE state = ?) AND run_id NOT IN (" &
       held & "'')", c.id, protoName(rsRunning)]])
   if moved: 
     for s in c.outbox.unacked:
@@ -311,7 +312,7 @@ proc failureReply(code, detail: string): ExecutorResponse =
 proc runOwnedBy(h: var Hub; c: Cond; runId: string): string =
   ## "" if the run is of the conductor's organisation and leased to this conductor; else the failure code to answer with. A conductor cannot name
   ## the run of another organisation (SEC-007, docs/conductors.md section 7).
-  let r = h.c.query(%*[["SELECT profile_id, lease_owner FROM runs WHERE id = ?", runId]])["results"][0]{"values"}
+  let r = h.c.query(%*[["SELECT profile_id, lease_owner FROM run_live WHERE run_id = ?", runId]])["results"][0]{"values"}
   if r == nil or r.len == 0 or r[0][0].getStr != c.profileId: return "forbidden"
   if r[0][1].getStr != c.id: return "lease_lost"
   ""
@@ -413,14 +414,14 @@ proc handleFrame(h: var Hub; routingId: string; f: StreamFrame) =
 
 proc pendingProfiles(h: var Hub): seq[string] =
   ## the profiles that have a step waiting to go: one query for all of them, so that an idle shard costs the database nothing per controller
-  let r = h.c.query(%*[["SELECT DISTINCT profile_id FROM steps WHERE state = 'PENDING' AND not_before <= ?", getTime().toUnix()]])
+  let r = h.c.query(%*[["SELECT DISTINCT profile_id FROM steps WHERE state = 'PENDING' AND not_before <= ?", getTime().toUnix() * 1000]])
   let vals = r["results"][0]{"values"}
   if vals != nil:
     for row in vals: result.add row[0].getStr
 
 proc leasableProfiles(h: var Hub): seq[string] =
   ## the profiles with a run that nobody holds: one query for all conductors
-  let r = h.c.query(%*[["SELECT DISTINCT profile_id FROM runs WHERE state IN (?, ?) AND script_pending = 0 AND (lease_until = 0 OR lease_until < ?)", protoName(rsQueued), protoName(rsRunning), getTime().toUnix()]])
+  let r = h.c.query(%*[["SELECT DISTINCT r.profile_id FROM runs r JOIN run_live l ON l.run_id = r.id WHERE r.state IN (?, ?) AND l.script_pending = 0 AND (l.lease_until = 0 OR l.lease_until < ?)", protoName(rsQueued), protoName(rsRunning), getTime().toUnix() * 1000]])
   let vals = r["results"][0]{"values"}
   if vals != nil:
     for row in vals: result.add row[0].getStr

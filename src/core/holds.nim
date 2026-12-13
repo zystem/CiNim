@@ -19,18 +19,18 @@ proc placeHold*(c: var RqClient; runId, tenantId, reason, by: string; now: int64
   ## `placed` false with no error: the run was held already (its first reason stands)
   if reason.strip.len == 0: return ("a legal hold has a reason", false)
   if reason.len > maxReason: return ("the reason is at most " & $maxReason & " characters", false)
-  let r = c.execute(%*[["INSERT OR IGNORE INTO run_holds (run_id, tenant_id, reason, placed_by, placed_at) VALUES (?, ?, ?, ?, ?)", runId, tenantId, reason, by, now]])
+  let r = c.execute(%*[["INSERT OR IGNORE INTO run_holds (run_id, tenant_id, reason, placed_by, placed_at) VALUES (?, ?, ?, ?, ?)", runId, tenantId, reason, by, now * 1000]])
   ("", r["results"][0]{"rows_affected"}.getInt > 0)
 
 proc releaseHold*(c: var RqClient; runId: string): bool =
   c.execute(%*[["DELETE FROM run_holds WHERE run_id = ?", runId]])["results"][0]{"rows_affected"}.getInt > 0
 
 proc holdOf*(c: var RqClient; runId: string): tuple[held: bool, hold: Hold] =
-  let v = c.query(%*[["SELECT reason, placed_by, placed_at FROM run_holds WHERE run_id = ?", runId]])["results"][0]{"values"}
+  let v = c.query(%*[["SELECT reason, placed_by, placed_at / 1000 FROM run_holds WHERE run_id = ?", runId]])["results"][0]{"values"}
   if v != nil and v.len > 0: (true, Hold(runId: runId, reason: v[0][0].getStr, placedBy: v[0][1].getStr, placedAt: v[0][2].getBiggestInt)) else: (false, Hold())
 
 proc listHolds*(c: var RqClient; tenantId: string): seq[Hold] =
-  let v = c.query(%*[["SELECT run_id, reason, placed_by, placed_at FROM run_holds WHERE tenant_id = ? ORDER BY placed_at", tenantId]])["results"][0]{"values"}
+  let v = c.query(%*[["SELECT run_id, reason, placed_by, placed_at / 1000 FROM run_holds WHERE tenant_id = ? ORDER BY placed_at", tenantId]])["results"][0]{"values"}
   if v != nil:
     for row in v: result.add Hold(runId: row[0].getStr, reason: row[1].getStr, placedBy: row[2].getStr, placedAt: row[3].getBiggestInt)
 
@@ -58,7 +58,7 @@ proc placeScopeHold*(c: var RqClient; tenantId, groupId, reason, by: string; now
   ## `groupId` '' holds the organisation. `placed` false with no error: it was held already (the first reason stands)
   if reason.strip.len == 0: return ("a legal hold has a reason", false)
   if reason.len > maxReason: return ("the reason is at most " & $maxReason & " characters", false)
-  let r = c.execute(%*[["INSERT OR IGNORE INTO scope_holds (tenant_id, group_id, reason, placed_by, placed_at) VALUES (?, ?, ?, ?, ?)", tenantId, groupId, reason, by, now]])
+  let r = c.execute(%*[["INSERT OR IGNORE INTO scope_holds (tenant_id, group_id, reason, placed_by, placed_at) VALUES (?, ?, ?, ?, ?)", tenantId, groupId, reason, by, now * 1000]])
   ("", r["results"][0]{"rows_affected"}.getInt > 0)
 
 proc releaseScopeHold*(c: var RqClient; tenantId, groupId: string): bool =
@@ -66,18 +66,18 @@ proc releaseScopeHold*(c: var RqClient; tenantId, groupId: string): bool =
 
 proc scopeHoldOf*(c: var RqClient; tenantId, groupId: string): tuple[held: bool, hold: ScopeHold] =
   ## the hold that is on exactly this group ('' the organisation), not those above it
-  let v = c.query(%*[["SELECT reason, placed_by, placed_at FROM scope_holds WHERE tenant_id = ? AND group_id = ?", tenantId, groupId]])["results"][0]{"values"}
+  let v = c.query(%*[["SELECT reason, placed_by, placed_at / 1000 FROM scope_holds WHERE tenant_id = ? AND group_id = ?", tenantId, groupId]])["results"][0]{"values"}
   if v != nil and v.len > 0: (true, ScopeHold(reason: v[0][0].getStr, placedBy: v[0][1].getStr, placedAt: v[0][2].getBiggestInt)) else: (false, ScopeHold())
 
 proc listScopeHolds*(c: var RqClient; tenantId: string): seq[ScopeHold] =
-  let v = c.query(%*[["SELECT COALESCE(g.path, ''), sh.reason, sh.placed_by, sh.placed_at FROM scope_holds sh LEFT JOIN groups g ON g.id = sh.group_id WHERE sh.tenant_id = ? " &
+  let v = c.query(%*[["SELECT COALESCE(g.path, ''), sh.reason, sh.placed_by, sh.placed_at / 1000 FROM scope_holds sh LEFT JOIN groups g ON g.id = sh.group_id WHERE sh.tenant_id = ? " &
                       "ORDER BY sh.placed_at", tenantId]])["results"][0]{"values"}
   if v != nil:
     for row in v: result.add ScopeHold(groupPath: row[0].getStr, reason: row[1].getStr, placedBy: row[2].getStr, placedAt: row[3].getBiggestInt)
 
 proc coveringHold*(c: var RqClient; runId: string): tuple[held: bool, hold: ScopeHold] =
   ## the hold of a group or of the organisation that covers the run (the nearest one: the group itself, then those above it, then the organisation), if any
-  let v = c.query(%*[["SELECT COALESCE(hg.path, ''), sh.reason, sh.placed_by, sh.placed_at FROM runs r JOIN scope_holds sh ON sh.tenant_id = r.tenant_id " &
+  let v = c.query(%*[["SELECT COALESCE(hg.path, ''), sh.reason, sh.placed_by, sh.placed_at / 1000 FROM runs r JOIN scope_holds sh ON sh.tenant_id = r.tenant_id " &
                       "LEFT JOIN groups hg ON hg.id = sh.group_id LEFT JOIN groups rg ON rg.id = r.group_id " &
                       "WHERE r.id = ? AND (sh.group_id = '' OR (rg.path = hg.path OR substr(rg.path, 1, length(hg.path) + 1) = hg.path || '/')) " &
                       "ORDER BY length(COALESCE(hg.path, '')) DESC LIMIT 1", runId]])["results"][0]{"values"}
