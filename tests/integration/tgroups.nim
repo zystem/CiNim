@@ -116,7 +116,7 @@ suite "PRJ-001 the groups of an organisation":
       let sub = c.groupIdOf(org, "top/sub").id
       check c.setScopeVariable(vsGroup, sub, "V", "x", now) == ""
       check c.deleteGroup(org, "top/sub").deleted
-      check c.query(%*[["SELECT count(*) FROM group_variables WHERE group_id = ?", sub]])["results"][0]["values"][0][0].getInt == 0
+      check c.query(%*[["SELECT count(*) FROM variables WHERE scope_kind = 'group' AND scope_id = ?", sub]])["results"][0]["values"][0][0].getInt == 0
       check c.deleteGroup(org, "top").deleted and not c.deleteGroup(org, "top").deleted and top.len > 0
 
 suite "VAR-001 the variables at every level: shard, organisation, group, launch":

@@ -1,11 +1,13 @@
-## The audit of security-relevant events (IAM-001, D-52): who did what to whom, and how it ended. A row per event in `audit_log`: logins (the right password, the wrong one, a
-## refusal because of too many wrong ones), the making and deleting of users, the change of a password, the making, revoking and rotation of API tokens, a request refused to
-## a role (`access.denied`), and the cancel and retry of a run. It is also what the throttle of the login counts (wrong passwords of a name in a few minutes), so no table of its
-## own is needed. A row never holds a password, a token or a hash. Rows older than the retention (90 days) are deleted by the watchdog's pass.
+## The audit of security-relevant events (IAM-001, D-52): who did what to whom, and how it ended. A row per event in `audit_events`, chained by hashes (docs/database.md, 5.8; AUD-002):
+## logins (the right password, the wrong one, a refusal because of too many wrong ones), the making and deleting of users, the change of a password, the making, revoking and rotation
+## of API tokens, a request refused to a role (`access.denied`), and the cancel and retry of a run. `hash` is the SHA-256 of `prev_hash`, the `seq` and the canonical JSON of the other
+## fields; the core is the one writer and keeps the head of the chain in memory. The wrong passwords that the limit on logins counts are in the memory of the core (`loginthrottle.nim`),
+## not in these rows. A row never holds a password, a token or a hash. Rows older than the retention (90 days) are deleted by the watchdog's pass.
 ## Recording never fails a request: an audit that cannot be written is said once to stderr.
-import std/[json, strutils]
+import std/[json, strutils, locks]
+import crunchy
 import ../common/rqlite
-import apiauth
+import apiauth, loginthrottle
 
 const
   auditRetention* = 90 * 86400'i64
@@ -27,11 +29,49 @@ func actorOf*(p: Principal): string =
 
 func clip(s: string; n: int): string = (if s.len > n: s[0 ..< n] else: s)
 
+var
+  chainLock: Lock
+  headSeq {.guard: chainLock.}: int64          ## the seq of the newest record, 0 when there is none
+  headHash {.guard: chainLock.}: string        ## its hash
+  headKnown {.guard: chainLock.}: bool         ## false until the newest record has been read, and after a write that failed (another writer may have been first)
+initLock(chainLock)
+
+proc chainHash*(prevHash: string; seq: int64; canonical: string): string =
+  toHex(sha256(prevHash & "\n" & $seq & "\n" & canonical)).toLowerAscii
+
 proc record*(c: var RqClient; now: int64; actor, action, target, outcome: string; detail = ""; before = ""; after = "") =
   ## `outcome` is `ok`, `failed`, `denied` or `throttled`. `before` and `after` are the old and the new value of a variable, or their digests (VAR-006, core/varaudit.nim)
+  if action == "login" and outcome == "failed":
+    var address = ""
+    let at = detail.find("addr=")
+    if at >= 0:
+      var e = at + 5
+      while e < detail.len and detail[e] notin {' ', ',', ';'}: inc e
+      address = detail[at + 5 ..< e]
+    noteFailure(now, clip(target, 200), address)
   try:
-    discard c.execute(%*[["INSERT INTO audit_log (at, actor, action, target, outcome, detail, before, after) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                          now, clip(actor, 100), clip(action, 60), clip(target, 200), outcome, clip(detail, maxDetail), clip(before, maxChange), clip(after, maxChange)]])
+    withLock chainLock:
+      if not headKnown:
+        let v = c.query(%*[["SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1"]])["results"][0]{"values"}
+        if v != nil and v.len > 0:
+          headSeq = v[0][0].getBiggestInt
+          headHash = v[0][1].getStr
+        else:
+          headSeq = 0
+          headHash = ""
+        headKnown = true
+      let seq = headSeq + 1
+      let canonical = $(%*{"at": now * 1000, "tenant_id": "", "actor": clip(actor, 100), "action": clip(action, 60), "resource": clip(target, 200), "outcome": outcome,
+                           "detail": clip(detail, maxDetail), "before": clip(before, maxChange), "after": clip(after, maxChange), "ip": ""})
+      let h = chainHash(headHash, seq, canonical)
+      try:
+        discard c.execute(%*[["INSERT INTO audit_events (seq, at, tenant_id, actor, action, resource, outcome, detail, before, after, ip, prev_hash, hash) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, ?)",
+                              seq, now * 1000, clip(actor, 100), clip(action, 60), clip(target, 200), outcome, clip(detail, maxDetail), clip(before, maxChange), clip(after, maxChange), headHash, h]])
+        headSeq = seq
+        headHash = h
+      except CatchableError:
+        headKnown = false                 # the write may have been applied, or another writer was first: look at the newest record again next time
+        raise
   except CatchableError as e:
     stderr.writeLine "core: the audit could not be written: " & e.msg
 
@@ -39,36 +79,35 @@ proc list*(c: var RqClient; limit: int; actor = ""; action = ""; target = ""): J
   ## the newest first
   var where = ""
   var args: seq[JsonNode]
-  for (col, v) in [("actor", actor), ("action", action), ("target", target)]:
+  for (col, v) in [("actor", actor), ("action", action), ("resource", target)]:
     if v.len > 0:
       where.add (if where.len == 0: " WHERE " else: " AND ") & col & " = ?"
       args.add %v
-  var stmt = %*["SELECT id, at, actor, action, target, outcome, detail, before, after FROM audit_log" & where & " ORDER BY id DESC LIMIT ?"]
+  var stmt = %*["SELECT seq, at, actor, action, resource, outcome, detail, before, after FROM audit_events" & where & " ORDER BY seq DESC LIMIT ?"]
   for a in args: stmt.add a
   stmt.add %max(1, min(limit, 1000))
   result = newJArray()
   let vals = c.query(%*[stmt])["results"][0]{"values"}
   if vals != nil:
     for v in vals:
-      var e = %*{"id": v[0].getBiggestInt, "at": v[1].getBiggestInt, "actor": v[2].getStr, "action": v[3].getStr, "target": v[4].getStr, "outcome": v[5].getStr,
+      var e = %*{"id": v[0].getBiggestInt, "at": v[1].getBiggestInt div 1000, "actor": v[2].getStr, "action": v[3].getStr, "target": v[4].getStr, "outcome": v[5].getStr,
                  "detail": v[6].getStr}
       if v[7].getStr.len > 0: e["before"] = v[7]
       if v[8].getStr.len > 0: e["after"] = v[8]
       result.add e
 
 proc prune*(c: var RqClient; now: int64) =
-  discard c.execute(%*[["DELETE FROM audit_log WHERE at < ?", now - auditRetention]])
+  discard c.execute(%*[["DELETE FROM audit_events WHERE at < ?", (now - auditRetention) * 1000]])
 
 func loginBlocked*(nameFailures, allFailures: int): bool =
   nameFailures >= loginMaxFailures or allFailures >= loginGlobalMax
 
 proc loginFailures*(c: var RqClient; name: string; since: int64): tuple[count: int, oldest: int64] =
-  ## the wrong passwords for this name since `since`, and when the oldest was
-  let v = c.query(%*[["SELECT count(*), COALESCE(min(at), 0) FROM audit_log WHERE action = 'login' AND outcome = 'failed' AND target = ? AND at >= ?", clip(name, 200), since]])["results"][0]{"values"}[0]
-  (v[0].getInt, v[1].getBiggestInt)
+  ## the wrong passwords for this name since `since`, and when the oldest was (counted in the memory of the core; `c` stays for the callers)
+  failuresOfName(clip(name, 200), since)
 
 proc loginFailuresAll*(c: var RqClient; since: int64): int =
-  c.query(%*[["SELECT count(*) FROM audit_log WHERE action = 'login' AND outcome = 'failed' AND at >= ?", since]])["results"][0]{"values"}[0][0].getInt
+  failuresAll(since)
 
 func validAddress*(a: string): bool =
   ## an IPv4 or IPv6 address as text (digits, hex digits, dots, colons, a %zone is not taken), at most 45 characters: what a proxy puts in a header, checked before it is kept or looked up
@@ -83,10 +122,8 @@ func clientAddressOf*(headerValue: string): string =
   if validAddress(first): first else: ""
 
 proc loginFailuresFrom*(c: var RqClient; address: string; since: int64): tuple[count: int, oldest: int64] =
-  ## the wrong passwords from this address since `since` (the failed rows carry `addr=<address>` in their detail)
-  if address.len == 0: return
-  let v = c.query(%*[["SELECT count(*), COALESCE(min(at), 0) FROM audit_log WHERE action = 'login' AND outcome = 'failed' AND at >= ? AND detail LIKE ?", since, "%addr=" & address & "%"]])["results"][0]{"values"}[0]
-  (v[0].getInt, v[1].getBiggestInt)
+  ## the wrong passwords from this address since `since`
+  failuresOfAddress(address, since)
 
 proc loginRetryAfter*(c: var RqClient; name: string; now: int64; address = ""): tuple[blocked: bool, seconds: int] =
   ## whether a login of this name (or from this address) is refused now, and for how long (at least a second)

@@ -7,7 +7,7 @@
 import std/[json, strutils, httpclient, uri, base64, sysrand, os]
 import crunchy
 import ../common/rqlite
-import secretvault, ldapauth, apiauth
+import secretvault, ldapauth, apiauth, loginmem
 
 const
   pendingSeconds = 600'i64
@@ -112,12 +112,12 @@ proc putProvider*(c: var RqClient; kek: KekProvider; vaultReady: bool; tenantId:
   discard c.execute(%*[["INSERT INTO oidc_providers (id, tenant_id, name, issuer, client_id, redirect_uri, scopes, user_claim, groups_claim, auto_create, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " &
     "ON CONFLICT(id) DO UPDATE SET name = excluded.name, issuer = excluded.issuer, client_id = excluded.client_id, redirect_uri = excluded.redirect_uri, scopes = excluded.scopes, user_claim = excluded.user_claim, " &
     "groups_claim = excluded.groups_claim, auto_create = excluded.auto_create, enabled = excluded.enabled",
-    newId, tenantId, p.name, p.issuer, p.clientId, p.redirectUri, p.scopes, p.userClaim, p.groupsClaim, (if p.autoCreate: 1 else: 0), (if p.enabled: 1 else: 0), now]])
+    newId, tenantId, p.name, p.issuer, p.clientId, p.redirectUri, p.scopes, p.userClaim, p.groupsClaim, (if p.autoCreate: 1 else: 0), (if p.enabled: 1 else: 0), now * 1000]])
   (newId, "")
 
 proc deleteProvider*(c: var RqClient; tenantId, id: string): bool =
   let r = c.execute(%*[["DELETE FROM oidc_providers WHERE tenant_id = ? AND id = ?", tenantId, id], ["DELETE FROM oidc_group_map WHERE tenant_id = ? AND provider_id = ?", tenantId, id],
-                       ["DELETE FROM step_secrets WHERE tenant_id = ? AND name = ?", tenantId, secretNameOf(id)]], transaction = true)
+                       ["DELETE FROM secrets WHERE tenant_id = ? AND name = ?", tenantId, secretNameOf(id)]], transaction = true)
   r["results"][0]{"rows_affected"}.getInt > 0
 
 proc putOidcMapping*(c: var RqClient; tenantId, providerId, claimValue, role: string; now: int64): tuple[id, error: string] =
@@ -126,7 +126,7 @@ proc putOidcMapping*(c: var RqClient; tenantId, providerId, claimValue, role: st
   if not c.roleExists(role): return ("", "no such role: " & role)
   if role == roleAdmin: return ("", "admin is a role of the shard; an organisation\'s administrator is rw or a role of your own")
   let id = "m" & randomText(5)
-  discard c.execute(%*[["INSERT OR IGNORE INTO oidc_group_map (id, tenant_id, provider_id, claim_value, role, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, tenantId, providerId, claimValue, role, now]])
+  discard c.execute(%*[["INSERT OR IGNORE INTO oidc_group_map (id, tenant_id, provider_id, claim_value, role, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, tenantId, providerId, claimValue, role, now * 1000]])
   (id, "")
 
 proc listOidcMappings*(c: var RqClient; tenantId: string): JsonNode =
@@ -162,12 +162,11 @@ proc beginLogin*(c: var RqClient; p: OidcProvider; now: int64): tuple[ok: bool, 
   ## the address the browser is sent to; the state, the nonce and the verifier of the PKCE are kept for ten minutes
   let d = discover(p.issuer)
   if not d.ok: return (false, "", d.error)
-  discard c.execute(%*[["DELETE FROM oidc_pending WHERE expires_at < ?", now]])
-  if c.query(%*[["SELECT count(*) FROM oidc_pending"]])["results"][0]{"values"}[0][0].getInt >= maxPending: return (false, "", "too many logins are being made; try again in a moment")
   let state = randomText(16)
   let nonce = randomText(16)
   let verifier = randomText(32)                                   # 64 characters of the unreserved set (RFC 7636 wants 43 to 128)
-  discard c.execute(%*[["INSERT INTO oidc_pending (state, provider_id, verifier, nonce, expires_at) VALUES (?, ?, ?, ?, ?)", state, p.id, verifier, nonce, now + pendingSeconds]])
+  # the login under way is in the memory of the core (docs/database.md, 5.2): a restart ends it and the person starts again
+  if not oidcBegin(state, p.id, verifier, nonce, now, now + pendingSeconds, maxPending): return (false, "", "too many logins are being made; try again in a moment")
   let sep = if '?' in d.authz: "&" else: "?"
   (true, d.authz & sep & "response_type=code&client_id=" & encodeUrl(p.clientId, usePlus = false) & "&redirect_uri=" & encodeUrl(p.redirectUri, usePlus = false) & "&scope=" & encodeUrl(p.scopes, usePlus = false) &
         "&state=" & state & "&nonce=" & nonce & "&code_challenge=" & challengeOf(verifier) & "&code_challenge_method=S256", "")
@@ -195,10 +194,9 @@ proc syncBindings(c: var RqClient; user, providerId, slug: string; roles: seq[st
 
 proc finishLogin*(c: var RqClient; kek: KekProvider; vaultReady: bool; state, code: string; now: int64): OidcLogin =
   ## The browser is back with a state and a code. The state is used up here whatever comes of the rest.
-  let pend = c.query(%*[["SELECT provider_id, verifier, nonce, expires_at FROM oidc_pending WHERE state = ?", state]])["results"][0]{"values"}
-  discard c.execute(%*[["DELETE FROM oidc_pending WHERE state = ?", state]])
-  if pend == nil or pend.len == 0 or pend[0][3].getBiggestInt < now: return OidcLogin(outcome: olBadState, detail: "the login is not known or took too long: start again")
-  let pv = c.query(%*[["SELECT " & providerColumns & " FROM oidc_providers WHERE id = ? AND enabled = 1", pend[0][0].getStr]])["results"][0]{"values"}
+  let pend = oidcTake(state, now)
+  if not pend.found: return OidcLogin(outcome: olBadState, detail: "the login is not known or took too long: start again")
+  let pv = c.query(%*[["SELECT " & providerColumns & " FROM oidc_providers WHERE id = ? AND enabled = 1", pend.provider]])["results"][0]{"values"}
   if pv == nil or pv.len == 0: return OidcLogin(outcome: olBadState, detail: "the provider is gone or switched off")
   let p = providerOf(pv[0])
   let org = c.query(%*[["SELECT slug, state FROM organizations WHERE id = ?", p.tenantId]])["results"][0]{"values"}
@@ -216,7 +214,7 @@ proc finishLogin*(c: var RqClient; kek: KekProvider; vaultReady: bool; state, co
     defer: client.close()
     client.headers["Content-Type"] = "application/x-www-form-urlencoded"
     let body = "grant_type=authorization_code&code=" & encodeUrl(code, usePlus = false) & "&redirect_uri=" & encodeUrl(p.redirectUri, usePlus = false) & "&client_id=" & encodeUrl(p.clientId, usePlus = false) &
-               "&client_secret=" & encodeUrl(sec.values[0][1], usePlus = false) & "&code_verifier=" & pend[0][1].getStr
+               "&client_secret=" & encodeUrl(sec.values[0][1], usePlus = false) & "&code_verifier=" & pend.verifier
     let r = client.post(d.token, body)
     if r.code.int != 200: return OidcLogin(outcome: olRefused, detail: "the provider refused the code (" & $r.code.int & ")")
     let tj = parseJson(r.body)
@@ -229,7 +227,7 @@ proc finishLogin*(c: var RqClient; kek: KekProvider; vaultReady: bool; state, co
     if idClaims{"iss"}.getStr.strip(leading = false, chars = {'/'}) != p.issuer: return OidcLogin(outcome: olRefused, detail: "the ID token is from another issuer")
     if p.clientId notin claimStrings(idClaims, "aud"): return OidcLogin(outcome: olRefused, detail: "the ID token is for another client")
     if idClaims{"exp"}.getBiggestInt <= now: return OidcLogin(outcome: olRefused, detail: "the ID token has expired")
-    if idClaims{"nonce"}.getStr != pend[0][2].getStr: return OidcLogin(outcome: olRefused, detail: "the nonce is not the one of this login")
+    if idClaims{"nonce"}.getStr != pend.nonce: return OidcLogin(outcome: olRefused, detail: "the nonce is not the one of this login")
     # a claim that the ID token does not carry may be in the user info
     if (idClaims{p.userClaim}.isNil or idClaims{p.groupsClaim}.isNil) and d.userinfo.len > 0 and accessToken.len > 0:
       client.headers = newHttpHeaders({"Authorization": "Bearer " & accessToken, "User-Agent": "cinim-core"})
@@ -259,7 +257,7 @@ proc finishLogin*(c: var RqClient; kek: KekProvider; vaultReady: bool; state, co
       if m[0].getStr in groups and m[1].getStr notin roles: roles.add m[1].getStr
   if roles.len == 0 and isNew: return OidcLogin(outcome: olNoRole, user: name, detail: "no group of " & uid & " gives a role in " & slug)
   discard c.execute(%*[["INSERT INTO users (name, password_hash, created_at, disabled, must_change, source, dn) VALUES (?, '', ?, 0, 0, ?, '') ON CONFLICT(name) DO UPDATE SET disabled = 0 WHERE users.source = excluded.source",
-                        name, now, sourceOfProvider(p.id)]])
+                        name, now * 1000, sourceOfProvider(p.id)]])
   c.syncBindings(name, p.id, slug, roles)
   if c.userRoles(name, now).bindings.len == 0: return OidcLogin(outcome: olNoRole, user: name, detail: "no group of " & uid & " gives a role in " & slug)
   OidcLogin(outcome: olOk, user: name, detail: p.name)

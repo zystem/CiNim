@@ -185,10 +185,10 @@ suite "RUN-016 conductors on the push channel":
       let a = cl.nextKind("conductor.reply")
       check a.isSome and decodeExecResponse(a.get.payload).body.result.suspended
       check c.query(%*[["SELECT COUNT(*) FROM steps WHERE run_id = ? AND state = 'PENDING'", r]])["results"][0]["values"][0][0].getInt == 1
-      check c.query(%*[["SELECT lease_until FROM runs WHERE id = ?", r]])["results"][0]["values"][0][0].getInt > 0        # pending: the lease stays with the executor until it parks
+      check c.query(%*[["SELECT lease_until / 1000 FROM run_live WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt > 0        # pending: the lease stays with the executor until it parks
       check cl.sendFrame(call(ses, o.ns, 3, hostCall(r, lease.lease_token, "park", "")))
       check cl.nextKind("conductor.reply").isSome
-      check c.query(%*[["SELECT lease_until FROM runs WHERE id = ?", r]])["results"][0]["values"][0][0].getInt == 0
+      check c.query(%*[["SELECT lease_until / 1000 FROM run_live WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 0
       cl.close()
     test "a conductor cannot call for a run of another organisation, or for one that another conductor holds":
       let a = newOrg()
@@ -227,7 +227,7 @@ suite "RUN-016 conductors on the push channel":
       check fresh.sendFrame(hello("cd-new-" & sfx, "c-f", o.ns, 1))
       let again = fresh.nextKind("conductor.lease")
       check again.isSome and decodeLeaseGranted(again.get.payload).run_id == r
-      check c.query(%*[["SELECT lease_attempt FROM runs WHERE id = ?", r]])["results"][0]["values"][0][0].getInt == 2
+      check c.query(%*[["SELECT lease_attempt FROM run_live WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 2
       fresh.close()
     test "a restarted conductor that holds nothing gets back the runs the core thought it held":
       let o = newOrg()

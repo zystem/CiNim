@@ -45,7 +45,7 @@ proc chainValues*(c: var RqClient; groupId, column: string): seq[string] =
   let own = c.query(%*[["SELECT tenant_id FROM groups WHERE id = ?", groupId]])["results"][0]{"values"}
   if own == nil or own.len == 0: return
   for g in c.groupChain(own[0][0].getStr, groupId):
-    let v = c.query(%*[["SELECT " & column & " FROM groups WHERE id = ?", g.id]])["results"][0]{"values"}
+    let v = c.query(%*[["SELECT " & column & " FROM group_policy WHERE group_id = ?", g.id]])["results"][0]{"values"}
     result.add (if v == nil or v.len == 0 or v[0][0].kind == JNull: "" elif v[0][0].kind == JString: v[0][0].getStr else: $v[0][0])      # a number column comes back as a number
 
 proc chainEntries*(c: var RqClient; groupId, column: string): seq[tuple[group, value: string]] =
@@ -55,7 +55,7 @@ proc chainEntries*(c: var RqClient; groupId, column: string): seq[tuple[group, v
   let own = c.query(%*[["SELECT tenant_id FROM groups WHERE id = ?", groupId]])["results"][0]{"values"}
   if own == nil or own.len == 0: return
   for g in c.groupChain(own[0][0].getStr, groupId):
-    let v = c.query(%*[["SELECT " & column & " FROM groups WHERE id = ?", g.id]])["results"][0]{"values"}
+    let v = c.query(%*[["SELECT " & column & " FROM group_policy WHERE group_id = ?", g.id]])["results"][0]{"values"}
     let text = if v == nil or v.len == 0 or v[0][0].kind == JNull: "" elif v[0][0].kind == JString: v[0][0].getStr else: $v[0][0]
     result.add (g.path, text)
 
@@ -78,7 +78,7 @@ proc protectedPatterns*(c: var RqClient; groupId: string): seq[string] =
 proc setDefaultRef*(c: var RqClient; groupId, name: string) =
   ## D-82: what the repository itself says its default branch is (a poll trigger asks every minute); a name that is not one is not kept
   if groupId.len == 0 or name.len == 0 or name.len > maxPatternLen or not isRefPattern(name) or name.endsWith("*"): return
-  discard c.execute(%*[["UPDATE groups SET default_ref = ? WHERE id = ? AND default_ref <> ?", name, groupId, name]])
+  discard c.execute(%*[["UPDATE group_policy SET default_ref = ? WHERE group_id = ? AND default_ref <> ?", name, groupId, name]])
 
 proc defaultRef*(c: var RqClient; groupId: string): string =
   ## D-82: the branch of a project that the base of a run falls back to: what the repository says (`default_ref`), else the first protected ref that is a name (not a prefix such as `release/*`), otherwise `main`
@@ -113,7 +113,7 @@ proc setAllowedCallers*(c: var RqClient; groupId: string; paths: seq[string]): s
     for ch in n:
       if ch notin {'a' .. 'z', '0' .. '9', '-', '/'}: return "a caller is the path of a project or of a group (" & p & ")"
     clean.add n
-  discard c.execute(%*[["UPDATE groups SET allowed_callers = ? WHERE id = ?", clean.join("\n"), groupId]])
+  discard c.execute(%*[["UPDATE group_policy SET allowed_callers = ? WHERE group_id = ?", clean.join("\n"), groupId]])
 
 proc callerAllowed*(c: var RqClient; groupId, callerPath: string): bool =
   ## whether the pipelines of the project at `callerPath` may start runs of this project
@@ -132,14 +132,14 @@ proc requiredApprovals*(c: var RqClient; groupId: string): int =
     try: result = max(result, parseInt(v)) except ValueError: discard
 
 proc setRequiredApprovals*(c: var RqClient; groupId: string; n: int) =
-  discard c.execute(%*[["UPDATE groups SET required_approvals = ? WHERE id = ?", n, groupId]])
+  discard c.execute(%*[["UPDATE group_policy SET required_approvals = ? WHERE group_id = ?", n, groupId]])
 
 proc setProtectedRefs*(c: var RqClient; groupId: string; patterns: seq[string]): string =
   ## "" when saved, otherwise why not
   if patterns.len > maxRefPatterns: return "at most " & $maxRefPatterns & " patterns"
   for p in patterns:
     if not isRefPattern(p): return "a pattern is a branch or tag name, or a name followed by * (" & p & ")"
-  discard c.execute(%*[["UPDATE groups SET protected_refs = ? WHERE id = ?", patterns.join("\n"), groupId]])
+  discard c.execute(%*[["UPDATE group_policy SET protected_refs = ? WHERE group_id = ?", patterns.join("\n"), groupId]])
 
 proc allowedProfiles*(c: var RqClient; groupId: string): seq[string] =
   ## the privileged profiles the pipelines of this project may use: what the project allows and what the groups above it allow
@@ -151,7 +151,7 @@ proc allowedProfiles*(c: var RqClient; groupId: string): seq[string] =
   var chain: seq[string]
   for i in 1 .. parts.len: chain.add parts[0 ..< i].join("/")
   for path in chain:
-    let v = c.query(%*[["SELECT allowed_profiles FROM groups WHERE tenant_id = ? AND path = ?", tenant, path]])["results"][0]{"values"}
+    let v = c.query(%*[["SELECT p.allowed_profiles FROM groups g JOIN group_policy p ON p.group_id = g.id WHERE g.tenant_id = ? AND g.path = ?", tenant, path]])["results"][0]{"values"}
     if v != nil and v.len > 0:
       for p in entries(v[0][0].getStr):
         if p notin result: result.add p
@@ -199,7 +199,7 @@ proc setAllowedRegistries*(c: var RqClient; groupId: string; names: seq[string])
     if not c.registryNamed(tenant, n).found: return "this organisation has no registry " & n & " (PUT /api/v1/organizations/{slug}/registries/" & n & ")"
     if not above.available(n): return "the registry " & n & " is not allowed by a group above: a group can narrow the list, not widen it"
     if n notin seen: seen.add n
-  discard c.execute(%*[["UPDATE groups SET allowed_registries = ? WHERE id = ?", seen.join("\n"), groupId]])
+  discard c.execute(%*[["UPDATE group_policy SET allowed_registries = ? WHERE group_id = ?", seen.join("\n"), groupId]])
 
 const
   minStepTimeoutLimit* = 60                ## seconds: the least a group can set as the longest step
@@ -225,7 +225,7 @@ proc maxStepTimeout*(c: var RqClient; groupId: string; shardDefault: int): int =
   shardDefault
 
 proc setMaxStepTimeout*(c: var RqClient; groupId: string; seconds: int) =
-  discard c.execute(%*[["UPDATE groups SET max_step_timeout = ? WHERE id = ?", seconds, groupId]])
+  discard c.execute(%*[["UPDATE group_policy SET max_step_timeout = ? WHERE group_id = ?", seconds, groupId]])
 
 proc stepTimeoutOf*(optsJson: string): int =
   ## the `timeout` (seconds) that the options of a step carry; 0 when it has none
@@ -275,7 +275,7 @@ proc setAllowedProfiles*(c: var RqClient; groupId: string; profiles: seq[string]
       let g = c.query(%*[["SELECT tenant_id FROM groups WHERE id = ?", groupId]])["results"][0]{"values"}
       if g != nil and g.len > 0: tenant = g[0][0].getStr
     if not c.deployProfileNamed(tenant, p).found: return "this organisation has no deploy profile " & p & " (PUT /api/v1/organizations/{slug}/deploy-profiles/" & p & ")"
-  discard c.execute(%*[["UPDATE groups SET allowed_profiles = ? WHERE id = ?", profiles.join("\n"), groupId]])
+  discard c.execute(%*[["UPDATE group_policy SET allowed_profiles = ? WHERE group_id = ?", profiles.join("\n"), groupId]])
 
 proc profileProblem*(c: var RqClient; groupId, profile: string; trusted: bool): string =
   ## why a job of this profile may not be made in a run of this project, "" when it may. The ordinary profile is for everyone.

@@ -23,20 +23,12 @@ func checkVariable*(name, value: string): string =
 type VarScope* = enum
   vsShard = "shard", vsOrganization = "organization", vsGroup = "group"
 
-func scopeTable(scope: VarScope): string =
+func scopeWhere(scope: VarScope): string =
+  ## one table, `variables` (docs/database.md, 5.1): the shard's rows have `scope_kind` 'shard', an organisation's 'org' (its id is `tenant_id`), a group's 'group' (its id is `scope_id`)
   case scope
-  of vsShard: "shard_variables"
-  of vsOrganization: "org_variables"
-  of vsGroup: "group_variables"
-
-func scopeKey(scope: VarScope): string =
-  ## the column that says whose the variable is; the shard has one set and no column
-  case scope
-  of vsShard: ""
-  of vsOrganization: "tenant_id"
-  of vsGroup: "group_id"
-
-func scopeWhere(scope: VarScope): string = (if scope == vsShard: "1 = 1" else: scopeKey(scope) & " = ?")
+  of vsShard: "scope_kind = 'shard'"
+  of vsOrganization: "scope_kind = 'org' AND tenant_id = ?"
+  of vsGroup: "scope_kind = 'group' AND scope_id = ?"
 
 proc keyArgs(scope: VarScope; key: string): seq[string] = (if scope == vsShard: @[] else: @[key])
 
@@ -54,22 +46,21 @@ proc exec1(c: var RqClient; sql: string; args: seq[JsonNode]): JsonNode =
 
 proc listScopeVariables*(c: var RqClient; scope: VarScope; key: string): seq[(string, string)] =
   ## `key` is the organisation's id or the group's id; the shard's variables have none
-  let vals = c.query1("SELECT name, value FROM " & scopeTable(scope) & " WHERE " & scopeWhere(scope) & " ORDER BY name", keyArgs(scope, key))["results"][0]{"values"}
+  let vals = c.query1("SELECT name, value FROM variables WHERE " & scopeWhere(scope) & " ORDER BY name", keyArgs(scope, key))["results"][0]{"values"}
   if vals != nil:
     for v in vals: result.add (v[0].getStr, v[1].getStr)
 
 proc scopeVariable*(c: var RqClient; scope: VarScope; key, name: string): Option[string] =
   ## the value of one variable of a level, or none
-  let vals = c.query1("SELECT value FROM " & scopeTable(scope) & " WHERE " & scopeWhere(scope) & " AND name = ?", keyArgs(scope, key) & @[name])["results"][0]{"values"}
+  let vals = c.query1("SELECT value FROM variables WHERE " & scopeWhere(scope) & " AND name = ?", keyArgs(scope, key) & @[name])["results"][0]{"values"}
   if vals != nil and vals.len > 0: some(vals[0][0].getStr) else: none(string)
 
 proc setScopeVariable*(c: var RqClient; scope: VarScope; key, name, value: string; now: int64): string =
   ## "" if it is set, else why not: the checks above, at most 100 variables, at most 64 KiB of values in all (in one place: one organisation, one group, the shard)
   let bad = checkVariable(name, value)
   if bad.len > 0: return bad
-  let tbl = scopeTable(scope)
   let st = c.query1("SELECT count(*), COALESCE(sum(length(value)), 0), COALESCE(sum(CASE WHEN name = ? THEN length(value) ELSE 0 END), 0), " &
-    "COALESCE(sum(CASE WHEN name = ? THEN 1 ELSE 0 END), 0) FROM " & tbl & " WHERE " & scopeWhere(scope), @[name, name] & keyArgs(scope, key))["results"][0]{"values"}[0]
+    "COALESCE(sum(CASE WHEN name = ? THEN 1 ELSE 0 END), 0) FROM variables WHERE " & scopeWhere(scope), @[name, name] & keyArgs(scope, key))["results"][0]{"values"}[0]
   let count = st[0].getInt - st[3].getInt + 1
   let total = st[1].getBiggestInt - st[2].getBiggestInt + value.len
   let whose = case scope
@@ -78,16 +69,21 @@ proc setScopeVariable*(c: var RqClient; scope: VarScope; key, name, value: strin
               of vsGroup: "a group has"
   if count > maxVariables: return whose & " at most " & $maxVariables & " variables"
   if total > maxTotalBytes: return "the values of " & (if scope == vsShard: "the shard" elif scope == vsGroup: "a group" else: "an organisation") & " are at most " & $maxTotalBytes & " bytes in all"
-  if scope == vsShard:
-    discard c.exec1("INSERT INTO shard_variables (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                    @[%name, %value, %now])
-  else:
-    discard c.exec1("INSERT INTO " & tbl & " (" & scopeKey(scope) & ", name, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(" & scopeKey(scope) &
-                    ", name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", @[%key, %name, %value, %now])
+  let at = now * 1000                 # the database holds milliseconds
+  case scope
+  of vsShard:
+    discard c.exec1("INSERT INTO variables (tenant_id, scope_kind, scope_id, name, value, updated_at) VALUES ('', 'shard', '', ?, ?, ?) " &
+                    "ON CONFLICT(tenant_id, scope_kind, scope_id, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", @[%name, %value, %at])
+  of vsOrganization:
+    discard c.exec1("INSERT INTO variables (tenant_id, scope_kind, scope_id, name, value, updated_at) VALUES (?, 'org', '', ?, ?, ?) " &
+                    "ON CONFLICT(tenant_id, scope_kind, scope_id, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", @[%key, %name, %value, %at])
+  of vsGroup:
+    discard c.exec1("INSERT INTO variables (tenant_id, scope_kind, scope_id, name, value, updated_at) SELECT tenant_id, 'group', id, ?, ?, ? FROM groups WHERE id = ? " &
+                    "ON CONFLICT(tenant_id, scope_kind, scope_id, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", @[%name, %value, %at, %key])
   ""
 
 proc deleteScopeVariable*(c: var RqClient; scope: VarScope; key, name: string): bool =
-  c.exec1("DELETE FROM " & scopeTable(scope) & " WHERE " & scopeWhere(scope) & " AND name = ?", (if scope == vsShard: @[%name] else: @[%key, %name]))["results"][0]{"rows_affected"}.getInt > 0
+  c.exec1("DELETE FROM variables WHERE " & scopeWhere(scope) & " AND name = ?", (if scope == vsShard: @[%name] else: @[%key, %name]))["results"][0]{"rows_affected"}.getInt > 0
 
 # the organisation's own, as before
 proc listVariables*(c: var RqClient; tenantId: string): seq[(string, string)] = c.listScopeVariables(vsOrganization, tenantId)

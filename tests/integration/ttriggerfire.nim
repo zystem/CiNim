@@ -113,7 +113,7 @@ suite "TRG-005 a trigger is changed (against a real rqlite)":
     let other = c.addOrganization("tv" & sfx, "Trigger update, another organisation")
     proc poll(name: string; params: seq[(string, string)] = @[("A", "1")]): TriggerRow =
       let made = c.createTrigger(orgId, TriggerSpec(name: name, kind: "poll", ref0: "main", concurrency: "abort_previous", params: params, enabled: true), getTime().toUnix())
-      discard c.execute(%*[["UPDATE triggers SET seen_commit = 'abc', last_checked_at = 77, last_result = 'started' WHERE id = ?", made.id]])
+      discard c.execute(%*[["UPDATE triggers SET seen_commit = 'abc', last_checked_at = 77000, last_result = 'started' WHERE id = ?", made.id]])
       c.getTriggerById(made.id).row
     test "the parameters and the concurrency are replaced, the commit the poll has seen stays (no run starts for it), the id, the name and the secret stay":
       let t = poll("keeps")

@@ -48,7 +48,7 @@ suite "T-03 the hash chain of the journal":
       check c.readTip(r) == rows[^1].hash
     test "the lease sends the records with their hashes":
       let r = runWithSteps(2)
-      discard c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ?", r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", r]])
       let resp = leaseIt(r)
       check resp.isSome
       let g = resp.get
@@ -67,33 +67,33 @@ suite "T-03 the hash chain of the journal":
       check not c.appendRow(r, "s2", "job_sh", "other", "1\n")           # the key is taken: the record stays as it was
       check c.appendRow(r, "now#0", "now", "{}", "1")
       check c.readRows(r).mapIt(it.key) == @["params#0", "s1", "s2", "now#0"]
-      discard c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ?", r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", r]])
       let tok = c.takeRunLease(master, r, "exec-t")
       let resp = handleCall(c, co, HostCall(run_id: r, lease_token: tok, seq: 9, kind: "params", payload: cast[seq[byte]]("{}")), master)
       check resp.body.kind == ExecutorResponseBodyKind.failure and resp.body.failure.code == "script_error"
     test "a result changed in the database: the run does not go to an executor and ends with journal_corrupt":
       let r = runWithSteps(3)
       discard c.execute(%*[["UPDATE run_journal SET result = '0' || char(10) || 'x' WHERE run_id = ? AND seq = 2", r]])
-      discard c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ?", r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", r]])
       check leaseIt(r).isNone
       check stateOf(r) == "INFRASTRUCTURE_ERROR" and failCode(r) == "journal_corrupt"
     test "the newest records taken away (so that a step would be done again): found by the tip":
       let r = runWithSteps(3)
       discard c.execute(%*[["DELETE FROM run_journal WHERE run_id = ? AND seq = 3", r]])
-      discard c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ?", r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", r]])
       check leaseIt(r).isNone
       check failCode(r) == "journal_corrupt"
     test "a record forged into the journal is found":
       let r = runWithSteps(2)
-      discard c.execute(%*[["INSERT INTO run_journal (run_id, seq, kind, fingerprint, payload, result, created_at, hash) VALUES (?, 3, 'job_sh', '', 'x', '0', '1', ?)",
+      discard c.execute(%*[["INSERT INTO run_journal (run_id, seq, tenant_id, kind, fingerprint, payload, result, created_at, hash) VALUES (?, 3, 't1', 'job_sh', '', 'x', '0', 1, ?)",
         r, "a".repeat(64)]])
-      discard c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ?", r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", r]])
       check leaseIt(r).isNone
       check failCode(r) == "journal_corrupt"
     test "a journal without hashes is not adopted: the run does not go to an executor and ends with journal_corrupt":
       let r = co.createRun("return 1")
       for i in 0 .. 2:
-        discard c.execute(%*[["INSERT INTO run_journal (run_id, seq, kind, fingerprint, payload, result, created_at) VALUES (?, ?, 'job_sh', '', ?, '0', '1')",
+        discard c.execute(%*[["INSERT INTO run_journal (run_id, seq, tenant_id, kind, fingerprint, payload, result, created_at) VALUES (?, ?, 't1', 'job_sh', '', ?, '0', 1)",
           r, i, "p" & $i]])
       check leaseIt(r).isNone
       check stateOf(r) == "INFRASTRUCTURE_ERROR" and failCode(r) == "journal_corrupt"

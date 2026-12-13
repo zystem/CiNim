@@ -25,7 +25,7 @@ proc currentManual(c: var RqClient; slug: string): Table[string, seq[(string, Bi
     for r in v:
       let key = r[0].getStr & "\t" & r[1].getStr
       if key notin result: result[key] = @[]
-      result[key].add (r[2].getStr, conditionOf(r[3].getBiggestInt, r[4].getInt > 0, r[5].getStr))
+      result[key].add (r[2].getStr, conditionOf(r[3].getBiggestInt div 1000, r[4].getInt > 0, r[5].getStr))
 
 func subjectName(slug, user: string): string =
   let prefix = "team:" & slug & "/"

@@ -26,8 +26,8 @@ suite "VAR-005 which step names the variables":
       (id, c.ensureOrganizationProfile(id, ns), ns)
     proc addStep(run, profile: string; ordinal: int) =
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, ?, 'RUNNING', ?)", jobId, run, "j" & $ordinal, profile]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) VALUES (?, ?, ?, ?, 'sh', 'PENDING', ?, 'alpine', 'true', '', ?)",
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, ?, 'RUNNING', ?)", jobId, run, "j" & $ordinal, profile]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) VALUES (?, 't1', ?, ?, ?, 'sh', 'PENDING', ?, 'alpine', 'true', '', ?)",
         newId(), run, jobId, ordinal, profile, $ordinal]])
     proc poll(ns: string; slots = 1): seq[tuple[ordinal: int, env: seq[string]]] =
       inc n
@@ -71,8 +71,8 @@ suite "VAR-005 which step names the variables":
       check c.setVariable(o.id, "TARGET", "from-the-organisation", getTime().toUnix()) == ""
       let r = co.createRun("return 1", o.id, o.profile, @[("TARGET", "staging"), ("MODE", "launch")])
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'j9', 'RUNNING', ?)", jobId, r, o.profile]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) VALUES (?, ?, ?, 0, 'sh', 'PENDING', ?, 'alpine', 'true', ?, '1')",
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'j9', 'RUNNING', ?)", jobId, r, o.profile]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) VALUES (?, 't1', ?, ?, 0, 'sh', 'PENDING', ?, 'alpine', 'true', ?, '1')",
         newId(), r, jobId, o.profile, """{"env":{"MODE":"job","NEW":"n"},"step_env":{"ONLY":"shim"}}"""]])
       let got = poll(o.ns)
       check got.len == 1
@@ -84,9 +84,9 @@ suite "VAR-005 which step names the variables":
       let o = newOrg()
       let r = co.createRun("return 1", o.id, o.profile)
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'j1', 'RUNNING', ?)", jobId, r, o.profile]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'j1', 'RUNNING', ?)", jobId, r, o.profile]])
       for (ordinal, opts) in [(0, """{"cache":[{"key":"k","paths":["x"],"restore_keys":[]}]}"""), (1, "")]:
-        discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) VALUES (?, ?, ?, ?, 'sh', 'PENDING', ?, 'alpine', 'true', ?, '1')",
+        discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) VALUES (?, 't1', ?, ?, ?, 'sh', 'PENDING', ?, 'alpine', 'true', ?, '1')",
           newId(), r, jobId, ordinal, o.profile, opts]])
       inc n
       let resp = handlePoll(c, defaultProfile, "master", PollRequest(session_id: "jc-" & $n & "-" & sfx, namespace: o.ns, free_pod_slots: 2))

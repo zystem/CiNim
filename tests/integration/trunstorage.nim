@@ -24,7 +24,7 @@ suite "STO-006 the volume of a finished run":
     putEnv("CINIM_STORAGE_RETENTION_FAILED", "3600")
     runstorage.coreStartedAt = 0          # the grace after a start has its own tests (tstoragepressure)
     proc setState(runId, state: string; endedAgo: int) =
-      discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ? WHERE id = ?", state, $(getTime().toUnix() - endedAgo), runId]])
+      discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ? WHERE id = ?", state, (getTime().toUnix() - endedAgo) * 1000, runId]])
     proc poll(released: seq[string] = @[]): seq[string] =
       handlePoll(c, defaultProfile, "master", PollRequest(session_id: "jc-s-" & sfx, namespace: ns, free_pod_slots: 0, storage_released: released)).release_storage
 
@@ -78,7 +78,7 @@ suite "STO-006 the volume of a failed run: the grace after a start and the press
     putEnv("CINIM_STORAGE_RETENTION_PRESSURE", "60")
     proc failed(endedAgo: int): string =
       result = co.createRun("return 1", org, prof)
-      discard c.execute(%*[["UPDATE runs SET state = 'FAILED', updated_at = ? WHERE id = ?", $(getTime().toUnix() - endedAgo), result]])
+      discard c.execute(%*[["UPDATE runs SET state = 'FAILED', updated_at = ? WHERE id = ?", (getTime().toUnix() - endedAgo) * 1000, result]])
     proc poll(used = 0'u64, hard = 0'u64): seq[string] =
       handlePoll(c, defaultProfile, "master", PollRequest(session_id: "jc-sp-" & sfx, namespace: ns, free_pod_slots: 0,
                                                            storage_used_bytes: used, storage_hard_bytes: hard,

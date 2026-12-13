@@ -2,7 +2,7 @@
 ## all the threads of the core, so that the hash of a new row is computed from the newest row that is really there. The newest hash is kept
 ## with the run (`runs.journal_tip`) in the same transaction.
 import std/[json, locks, times]
-import ../common/rqlite
+import ../common/[rqlite, clock]
 import journalchain
 
 var journalLock: Lock
@@ -16,7 +16,7 @@ proc readRows*(c: var RqClient; runId: string): seq[Row] =
       result.add Row(seq: v[0].getInt, kind: v[1].getStr, payload: v[2].getStr, result: v[3].getStr, hash: v[4].getStr, key: v[5].getStr)
 
 proc readTip*(c: var RqClient; runId: string): string =
-  let r = c.query(%*[["SELECT journal_tip FROM runs WHERE id = ?", runId]])
+  let r = c.query(%*[["SELECT journal_tip FROM run_live WHERE run_id = ?", runId]])
   let vals = r["results"][0]{"values"}
   if vals != nil and vals.len > 0: vals[0][0].getStr else: ""
 
@@ -42,8 +42,8 @@ proc appendRow*(c: var RqClient; runId, key, kind, payload, outcome: string; alo
     var stmts = newJArray()
     if alongside != nil:
       for s in alongside: stmts.add s
-    stmts.add %*["INSERT INTO run_journal (run_id, seq, call_key, kind, fingerprint, payload, result, created_at, hash) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)",
-      runId, seq, key, kind, payload, outcome, $getTime().toUnix(), h]
-    stmts.add %*["UPDATE runs SET journal_tip = ? WHERE id = ?", h, runId]
+    stmts.add %*["INSERT INTO run_journal (run_id, seq, tenant_id, call_key, kind, fingerprint, payload, result, created_at, hash) SELECT ?, ?, tenant_id, ?, ?, '', ?, ?, ?, ? FROM runs WHERE id = ?",
+      runId, seq, key, kind, payload, outcome, nowMs(), h, runId]
+    stmts.add %*["UPDATE run_live SET journal_tip = ?, journal_seq = ? WHERE run_id = ?", h, seq + 1, runId]
     discard c.execute(stmts, transaction = true)
     result = true

@@ -8,6 +8,7 @@
 ## the verdict path (applyTransition / the completion handshake), which compares itself against what is recorded here.
 import std/[json, options, times]
 import ../common/[rqlite, shimstate, states]
+import shimmem
 
 type
   Judgement* = enum
@@ -31,19 +32,20 @@ func judge*(prev: Option[ShimState]; incoming: ShimState; run: string; seq, atte
   jApply
 
 proc recordShimState*(c: var RqClient; runId: string; seq, attempt: int; stateJson, source: string): RecordResult =
-  ## `source`: "channel" | "pod_log" (kept in steps.shim_source so the API can say where the picture came from).
+  ## `source`: "channel" | "pod_log" (so the API can say where the picture came from). The state is kept in the memory of the core (`shimmem.nim`, docs/database.md 5.3), and only a change of phase
+  ## goes to the database (`step_attempts.shim_last_event`, `shim_last_phase`, the start of the attempt, and `steps.state` from starting to running): the heartbeat of every running step is no write to Raft.
   var incoming: Option[ShimState]
   try: incoming = fromJson(parseJson(stateJson))
   except CatchableError: discard
   if incoming.isNone: return RecordResult(judgement: jBadState)
-  let q = c.query(%*[["SELECT attempt, shim_json FROM steps WHERE run_id = ? AND ordinal = ?", runId, seq]])
+  let q = c.query(%*[["SELECT attempt FROM steps WHERE run_id = ? AND ordinal = ?", runId, seq]], level = rlWeak)
   let vals = q["results"][0]{"values"}
   if vals == nil or vals.len == 0 or vals[0][0].getInt != attempt:
     return RecordResult(judgement: jWrongAttempt, state: incoming)       # unknown step, or the step has moved on
   var prev: Option[ShimState]
-  let stored = vals[0][1].getStr
-  if stored.len > 0:
-    try: prev = fromJson(parseJson(stored))
+  let stored = shimGet(runId, seq, attempt)
+  if stored.found and stored.json.len > 0:
+    try: prev = fromJson(parseJson(stored.json))
     except CatchableError: discard
   let j = judge(prev, incoming.get, runId, seq, attempt)
   result = RecordResult(judgement: j, state: incoming)
@@ -51,11 +53,14 @@ proc recordShimState*(c: var RqClient; runId: string; seq, attempt: int; stateJs
   let s = incoming.get
   let now = getTime().toUnix()
   # compare-and-swap on the event number: two paths racing cannot move the stored state backwards
+  if not shimPut(runId, seq, attempt, s.n, $s.phase, stateJson, source, now):
+    result.judgement = jStale
+    return
+  if prev.isSome and prev.get.phase == s.phase: return                   # the same phase again: nothing to write
   let r = c.execute(%*[
-    ["UPDATE steps SET shim_n = ?, shim_phase = ?, shim_json = ?, shim_seen_at = ?, shim_source = ?, version = version + 1 " &
-     "WHERE run_id = ? AND ordinal = ? AND attempt = ? AND shim_n < ?",
-     s.n, $s.phase, stateJson, now, source, runId, seq, attempt, s.n],
-    ["UPDATE steps SET state = ?, started_at = COALESCE(started_at, ?), version = version + 1 " &
-     "WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = ? AND shim_n = ? AND ? <> ?",
-     protoName(ssRunning), $now, runId, seq, attempt, protoName(ssStarting), s.n, $s.phase, $spStarting]], transaction = true)
-  result.movedToRunning = s.phase != spStarting and r["results"].len > 1 and r["results"][1]{"rows_affected"}.getInt > 0
+    ["INSERT OR IGNORE INTO step_attempts (run_id, ordinal, attempt, tenant_id) SELECT id, ?, ?, tenant_id FROM runs WHERE id = ?", seq, attempt, runId],
+    ["UPDATE step_attempts SET started_at = CASE WHEN started_at = 0 AND ? <> ? THEN ? ELSE started_at END, shim_last_event = ?, shim_last_phase = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?",
+     $s.phase, $spStarting, now * 1000, $s.event, $s.phase, runId, seq, attempt],
+    ["UPDATE steps SET state = ?, version = version + 1 WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state = ? AND ? <> ?",
+     protoName(ssRunning), runId, seq, attempt, protoName(ssStarting), $s.phase, $spStarting]], transaction = true)
+  result.movedToRunning = s.phase != spStarting and r["results"].len > 2 and r["results"][2]{"rows_affected"}.getInt > 0

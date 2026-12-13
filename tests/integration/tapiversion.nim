@@ -20,7 +20,7 @@ suite "PIP-001 the version of the host API of a run":
     proc lease(run: string; versions: seq[int]): Option[LeaseGranted] =
       grantLease(c, master, run, "exec-v", versions)
     proc release(run: string) =
-      discard c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ?", run]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", run]])
 
     test "a new run records the current version":
       let r = co.createRun("return 1")

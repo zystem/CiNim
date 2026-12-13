@@ -6,7 +6,7 @@
 ## person who has no recovery codes yet, makes them); a login that is asked for the second factor is given the options for a key (`webauthn` in the answer), and the browser's answer goes in `assertion`.
 import std/[json, strutils]
 import ../common/rqlite
-import secretvault, apiauth, totp, webauthn
+import secretvault, apiauth, totp, webauthn, loginmem
 
 const
   mfaTenant* = "~mfa"
@@ -39,7 +39,7 @@ proc enrollTotp*(c: var RqClient; kek: KekProvider; user, issuer: string; now: i
   let raw = newSecret()
   let put = c.putSecret(kek, mfaTenant, user, base32Encode(raw), now)
   if not put.ok: return (false, "the secrets of the core are not available: " & put.error, "", "")
-  discard c.execute(%*[["INSERT INTO user_mfa (user_name, enabled, last_counter, recovery, created_at) VALUES (?, 0, 0, '', ?) ON CONFLICT(user_name) DO UPDATE SET enabled = 0, last_counter = 0, created_at = excluded.created_at", user, now]])
+  discard c.execute(%*[["INSERT INTO user_mfa (user_name, enabled, last_counter, recovery, created_at) VALUES (?, 0, 0, '', ?) ON CONFLICT(user_name) DO UPDATE SET enabled = 0, last_counter = 0, created_at = excluded.created_at", user, now * 1000]])
   (true, "", base32Encode(raw), otpauthUri(issuer, user, raw))
 
 proc secretOf(c: var RqClient; kek: KekProvider; user: string): string =
@@ -64,17 +64,16 @@ proc confirmTotp*(c: var RqClient; kek: KekProvider; user, code: string; now: in
 
 proc disableMfa*(c: var RqClient; user: string) =
   ## every second factor of the person: the app, the keys and the recovery codes
-  discard c.execute(%*[["DELETE FROM user_mfa WHERE user_name = ?", user], ["DELETE FROM webauthn_credentials WHERE user_name = ?", user], ["DELETE FROM webauthn_challenges WHERE user_name = ?", user]])
+  discard c.execute(%*[["DELETE FROM user_mfa WHERE user_name = ?", user], ["DELETE FROM webauthn_credentials WHERE user_name = ?", user]])
+  forgetUser(user)
 
 proc spendChallenge(c: var RqClient; user, kind, challenge: string; now: int64): bool =
-  ## a challenge is good once, for the person it was made for and for the thing it was made for
-  let r = c.execute(%*[["DELETE FROM webauthn_challenges WHERE challenge = ? AND user_name = ? AND kind = ? AND expires_at >= ?", challenge, user, kind, now]])
-  r["results"][0]{"rows_affected"}.getInt > 0
+  ## a challenge is good once, for the person it was made for and for the thing it was made for (kept in the memory of the core, docs/database.md 5.2)
+  challengeSpend(challenge, user, kind, now)
 
 proc newChallenge(c: var RqClient; user, kind: string; now: int64): string =
   result = randomChallenge()
-  discard c.execute(%*[["DELETE FROM webauthn_challenges WHERE expires_at < ?", now],
-                       ["INSERT INTO webauthn_challenges (challenge, user_name, kind, expires_at) VALUES (?, ?, ?, ?)", result, user, kind, now + challengeSeconds]])
+  discard challengeBegin(result, user, kind, now, now + challengeSeconds)       # a full store gives a challenge that is never found: the person asks again
 
 proc keyIds(c: var RqClient; user: string): seq[string] =
   let v = c.query(%*[["SELECT id FROM webauthn_credentials WHERE user_name = ? ORDER BY created_at, id", user]])["results"][0]{"values"}
@@ -103,7 +102,7 @@ proc assertionOk(c: var RqClient; cfg: WebauthnConfig; user: string; a: JsonNode
   let r = checkAssertion(cfg, cred, cd.data, ad.data, sig.data)
   if not r.ok or not c.spendChallenge(user, "get", r.challenge, now): return false
   # the counter moves with a compare-and-swap, so two logins with one answer cannot both pass
-  let u = c.execute(%*[["UPDATE webauthn_credentials SET sign_count = ?, last_used_at = ? WHERE id = ? AND sign_count = ?", int64(r.authData.signCount), now, id, v[0][1].getBiggestInt]])
+  let u = c.execute(%*[["UPDATE webauthn_credentials SET sign_count = ?, last_used_at = ? WHERE id = ? AND sign_count = ?", int64(r.authData.signCount), now * 1000, id, v[0][1].getBiggestInt]])
   u["results"][0]{"rows_affected"}.getInt > 0
 
 proc checkSecondFactor*(c: var RqClient; kek: KekProvider; user, code: string; now: int64; assertion: JsonNode = nil; cfg = WebauthnConfig()): MfaCheck =
@@ -158,7 +157,7 @@ proc issueRecovery(c: var RqClient; user: string; now: int64): seq[string] =
     let r = newRecoveryCode()
     result.add r
     hashes.add secretHash(r.replace("-", ""))
-  discard c.execute(%*[["INSERT INTO user_mfa (user_name, enabled, last_counter, recovery, created_at) VALUES (?, 0, 0, ?, ?) ON CONFLICT(user_name) DO UPDATE SET recovery = excluded.recovery", user, hashes.join("\n"), now]])
+  discard c.execute(%*[["INSERT INTO user_mfa (user_name, enabled, last_counter, recovery, created_at) VALUES (?, 0, 0, ?, ?) ON CONFLICT(user_name) DO UPDATE SET recovery = excluded.recovery", user, hashes.join("\n"), now * 1000]])
 
 func cleanName(name: string): string =
   for ch in name:
@@ -180,7 +179,7 @@ proc finishKey*(c: var RqClient; cfg: WebauthnConfig; user, name: string; answer
     let n = cleanName(name)
     if n.len > 0: n else: "key " & r.credential.id[0 ..< min(6, r.credential.id.len)]
   let put = c.execute(%*[["INSERT OR IGNORE INTO webauthn_credentials (id, user_name, public_key, sign_count, name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                          r.credential.id, user, b64url(r.credential.x & r.credential.y), int64(r.credential.signCount), label, now]])
+                          r.credential.id, user, b64url(r.credential.x & r.credential.y), int64(r.credential.signCount), label, now * 1000]])
   if put["results"][0]{"rows_affected"}.getInt == 0: return (false, "that key is registered already", @[])
   let hadRecovery = c.recoveryLeft(user) > 0
   (true, "", (if hadRecovery: @[] else: c.issueRecovery(user, now)))
@@ -189,7 +188,7 @@ proc listKeys*(c: var RqClient; user: string): JsonNode =
   result = newJArray()
   let v = c.query(%*[["SELECT id, name, created_at, last_used_at FROM webauthn_credentials WHERE user_name = ? ORDER BY created_at, id", user]])["results"][0]{"values"}
   if v != nil:
-    for r in v: result.add %*{"id": r[0].getStr, "name": r[1].getStr, "created_at": r[2].getBiggestInt, "last_used_at": r[3].getBiggestInt}
+    for r in v: result.add %*{"id": r[0].getStr, "name": r[1].getStr, "created_at": r[2].getBiggestInt div 1000, "last_used_at": r[3].getBiggestInt div 1000}
 
 proc removeKey*(c: var RqClient; user, id: string): bool =
   ## when it was the last factor, the recovery codes go with it
@@ -204,17 +203,11 @@ proc issueTicket*(c: var RqClient; user: string; now: int64): string =
   ## the password was right and a second factor is to come: the answer to the login holds this, and the second step is `{"ticket", "code" | "assertion"}`, with no password again.
   ## It is good for five minutes and five tries (a six-digit code is guessable otherwise), and only the hash of it is kept.
   result = randomChallenge()
-  discard c.execute(%*[["DELETE FROM login_tickets WHERE expires_at < ?", now],
-                       ["INSERT INTO login_tickets (hash, user_name, expires_at, attempts) VALUES (?, ?, ?, 0)", secretHash(result), user, now + ticketSeconds]])
+  discard ticketBegin(secretHash(result), user, now, now + ticketSeconds)       # the tickets are in the memory of the core (docs/database.md, 5.2)
 
 proc ticketUser*(c: var RqClient; ticket: string; now: int64): string =
   ## the person a ticket was made for, and one try is counted; "" for a ticket that is unknown, old or out of tries
-  let h = secretHash(ticket)
-  let u = c.execute(%*[["UPDATE login_tickets SET attempts = attempts + 1 WHERE hash = ? AND expires_at >= ? AND attempts < ?", h, now, ticketTries]])
-  if u["results"][0]{"rows_affected"}.getInt == 0: return ""
-  let v = c.query(%*[["SELECT user_name FROM login_tickets WHERE hash = ?", h]])["results"][0]{"values"}
-  if v != nil and v.len > 0: v[0][0].getStr else: ""
+  ticketUse(secretHash(ticket), now, ticketTries)
 
 proc spendTicket*(c: var RqClient; ticket: string): bool =
-  let r = c.execute(%*[["DELETE FROM login_tickets WHERE hash = ?", secretHash(ticket)]])
-  r["results"][0]{"rows_affected"}.getInt > 0
+  ticketSpend(secretHash(ticket))

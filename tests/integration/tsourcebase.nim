@@ -90,7 +90,7 @@ suite "D-82 the base of a run":
     test "D-82 the default branch is the first protected ref that is a name, not a prefix":
       discard c.createProject(org, "four", "https://example.test/r.git", now)
       let four = c.resolveProject(org, "four").id
-      discard c.execute(%*[["UPDATE groups SET protected_refs = ? WHERE id = ?", "release/*\ntrunk", four]])
+      discard c.execute(%*[["UPDATE group_policy SET protected_refs = ? WHERE group_id = ?", "release/*\ntrunk", four]])
       let t = make(four, "b1".repeat(20), refName = "trunk")
       state(t, "OK")
       let m = make(four, "b2".repeat(20), refName = "main")

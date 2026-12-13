@@ -68,8 +68,8 @@ suite "D-86 secrets, trusted refs and privileged profiles":
     test "a sealed value does not open in another place: moved to the row of another group it is refused":
       put("MOVE_ME", "ci-value", "ci")
       put("MOVE_ME", "web-value", "team/web")
-      let ciRow = c.query(%*[["SELECT value_enc FROM step_secrets WHERE tenant_id = ? AND group_id = ? AND name = 'MOVE_ME'", tenant, ciGroup]])["results"][0]["values"][0][0].getStr
-      discard c.execute(%*[["UPDATE step_secrets SET value_enc = ? WHERE tenant_id = ? AND group_id = ? AND name = 'MOVE_ME'", ciRow, tenant, c.groupIdOf(tenant, "team/web").id]])
+      let ciRow = c.query(%*[["SELECT value_enc FROM secrets WHERE tenant_id = ? AND group_id = ? AND name = 'MOVE_ME'", tenant, ciGroup]])["results"][0]["values"][0][0].getStr
+      discard c.execute(%*[["UPDATE secrets SET value_enc = ? WHERE tenant_id = ? AND group_id = ? AND name = 'MOVE_ME'", ciRow, tenant, c.groupIdOf(tenant, "team/web").id]])
       check valueOf("team/web", "MOVE_ME") == "ERR the secret MOVE_ME cannot be read"
       check valueOf("ci", "MOVE_ME") == "ci-value"
     test "the secrets of an organisation sealed before groups had them still open (the form of the AAD is kept)":
@@ -122,7 +122,7 @@ suite "D-86 secrets, trusted refs and privileged profiles":
       proc call(run, profile, opts: string): ExecutorResponse =
         var tok = takeRunLease(c, "master", run, "test")
         if tok.len == 0:
-          tok = leaseToken("master", run, c.query(%*[["SELECT lease_attempt FROM runs WHERE id = ?", run]])["results"][0]["values"][0][0].getInt)
+          tok = leaseToken("master", run, c.query(%*[["SELECT lease_attempt FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getInt)
         inc next
         handleCall(c, co, HostCall(run_id: run, lease_token: tok, seq: next, kind: "job_sh", numbered: true, step_no: uint32(next),
           payload: cast[seq[byte]]("job-" & $next & "\tkaniko\t" & profile & "\t" & opts & "\techo x")), "master")

@@ -137,7 +137,7 @@ clients:
         except CatchableError: sleep 100
       require up
       var c = newRq(url)
-      discard c.execute(%*[["DELETE FROM org_keys"], ["DELETE FROM vault_meta WHERE key = 'kek_check'"], ["DELETE FROM step_secrets WHERE tenant_id = 'acme-mv'"]])
+      discard c.execute(%*[["DELETE FROM org_keys"], ["DELETE FROM vault_meta WHERE key = 'kek_check'"], ["DELETE FROM secrets WHERE tenant_id = 'acme-mv'"]])
       let oldK = httpKek(TransitConfig(url: "http://127.0.0.1:" & $port, keyName: "cinim-shard", timeoutMs: 3000))
       let newK = httpKek(TransitConfig(url: "http://127.0.0.1:" & $port2, keyName: "cinim-shard", timeoutMs: 3000))
       require oldK.ok and newK.ok
@@ -153,13 +153,13 @@ clients:
       check c.getSecrets(newK.kek, "acme-mv", @["TOKEN"]).values == @[("TOKEN", "moved-with-the-key")]
       check not c.getSecrets(oldK.kek, "acme-mv", @["TOKEN"]).ok
       check c.rekeySealed(oldK.kek, newK.kek).already == 2          # a second run has nothing to do
-      discard c.execute(%*[["DELETE FROM org_keys WHERE tenant_id = 'acme-mv'"], ["DELETE FROM step_secrets WHERE tenant_id = 'acme-mv'"], ["DELETE FROM vault_meta WHERE key = 'kek_check'"]])
+      discard c.execute(%*[["DELETE FROM org_keys WHERE tenant_id = 'acme-mv'"], ["DELETE FROM secrets WHERE tenant_id = 'acme-mv'"], ["DELETE FROM vault_meta WHERE key = 'kek_check'"]])
       removeDir dir2
 
   test "teardown":
     stopService()
     if ready:
       var c = newRq(url)
-      discard c.execute(%*[["DELETE FROM vault_meta WHERE key = 'kek_check'"], ["DELETE FROM org_keys WHERE tenant_id = 'acme-ks'"], ["DELETE FROM step_secrets WHERE tenant_id = 'acme-ks'"]])
+      discard c.execute(%*[["DELETE FROM vault_meta WHERE key = 'kek_check'"], ["DELETE FROM org_keys WHERE tenant_id = 'acme-ks'"], ["DELETE FROM secrets WHERE tenant_id = 'acme-ks'"]])
     delEnv("CINIM_KEYSERVICE_URL")
     delEnv("CINIM_KEYSERVICE_KEY_NAME")

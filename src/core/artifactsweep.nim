@@ -50,7 +50,7 @@ proc sweepArtifacts*(c: var RqClient; ss: StoreSet; now: int64; retention = defa
     let r = c.query(%*[["SELECT a.id, a.s3_key, a.store FROM artifacts a LEFT JOIN runs r ON r.id = a.run_id LEFT JOIN execution_profiles p ON p.id = r.profile_id " &
       "WHERE a.state = 'stored' AND r.state IN (" & finalList() & ") AND NOT " & heldRunSql("a.run_id", "r.tenant_id", "r.group_id") & " AND " &
       "(CASE WHEN COALESCE(p.artifact_retention_days, 0) > 0 THEN p.artifact_retention_days * 86400 ELSE ? END) > 0 AND " &
-      "a.created_at < ? - (CASE WHEN COALESCE(p.artifact_retention_days, 0) > 0 THEN p.artifact_retention_days * 86400 ELSE ? END) " &
+      "a.created_at < (? - (CASE WHEN COALESCE(p.artifact_retention_days, 0) > 0 THEN p.artifact_retention_days * 86400 ELSE ? END)) * 1000 " &
       "ORDER BY a.created_at LIMIT ?", max(retention, 0), now, max(retention, 0), batch]])["results"][0]{"values"}
     if r != nil:
       for v in r:
@@ -59,7 +59,7 @@ proc sweepArtifacts*(c: var RqClient; ss: StoreSet; now: int64; retention = defa
           inc result.expired
         else: inc result.failed
   if abandonAfter > 0:
-    let r = c.query(%*[["SELECT id, s3_key, upload_id, store FROM artifacts WHERE state = 'uploading' AND created_at < ? ORDER BY created_at LIMIT ?", now - abandonAfter, batch]])["results"][0]{"values"}
+    let r = c.query(%*[["SELECT id, s3_key, upload_id, store FROM artifacts WHERE state = 'uploading' AND created_at < ? ORDER BY created_at LIMIT ?", (now - abandonAfter) * 1000, batch]])["results"][0]{"values"}
     if r != nil:
       for v in r:
         var gone = true

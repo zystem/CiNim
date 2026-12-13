@@ -13,7 +13,7 @@ suite "IAM-001 the audit and the throttle of the login":
     migrate(c)
     let sfx = newId()[^8 .. ^1].toLowerAscii
     let t0 = getTime().toUnix()
-    proc clear() = discard c.execute(%*[["DELETE FROM audit_log WHERE actor LIKE ? OR target LIKE ?", "%" & sfx & "%", "%" & sfx & "%"]])
+    proc clear() = discard c.execute(%*[["DELETE FROM audit_events WHERE actor LIKE ? OR resource LIKE ?", "%" & sfx & "%", "%" & sfx & "%"]])
 
     test "an event is kept with who, what, whom and how it ended, and is listed newest first, with filters":
       clear()

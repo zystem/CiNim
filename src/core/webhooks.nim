@@ -190,7 +190,7 @@ const
 
 proc rowOf(v: JsonNode): WebhookRow =
   WebhookRow(id: v[0].getStr, tenantId: v[1].getStr, slug: v[2].getStr, groupId: v[3].getStr, groupPath: v[4].getStr, name: v[5].getStr, url: v[6].getStr,
-             secret: v[7].getStr, events: v[8].getStr.split(',').filterIt(it.len > 0), enabled: v[9].getInt > 0, createdAt: v[10].getBiggestInt)
+             secret: v[7].getStr, events: v[8].getStr.split(',').filterIt(it.len > 0), enabled: v[9].getInt > 0, createdAt: v[10].getBiggestInt div 1000)
 
 proc selectWebhooks(c: var RqClient; where: string; args: seq[JsonNode]): seq[WebhookRow] =
   var stmt = %*["SELECT " & columns & fromTables & where]
@@ -217,7 +217,7 @@ proc createWebhook*(c: var RqClient; tenantId: string; s: WebhookSpec; groupId: 
   ## `groupId` is the id of the project named by `s.groupPath` ("" = the whole organisation), which the caller has looked up
   result = newId()
   discard c.execute(%*[["INSERT INTO webhooks (id, tenant_id, group_id, name, url, secret, events, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    result, tenantId, groupId, s.name, s.url, s.secret, s.events.join(","), (if s.enabled: 1 else: 0), now]])
+    result, tenantId, groupId, s.name, s.url, s.secret, s.events.join(","), (if s.enabled: 1 else: 0), now * 1000]])
 
 proc updateWebhook*(c: var RqClient; tenantId, id: string; s: WebhookSpec): bool =
   ## the address, the secret's name, the events and on or off change; the name and the project do not (the deliveries written for it belong to them)
@@ -227,7 +227,7 @@ proc updateWebhook*(c: var RqClient; tenantId, id: string; s: WebhookSpec): bool
 proc deleteWebhook*(c: var RqClient; tenantId, id: string): bool =
   ## with the deliveries written for it
   if not c.getWebhook(tenantId, id).found: return false
-  discard c.execute(%*[["DELETE FROM webhook_deliveries WHERE webhook_id = ?", id], ["DELETE FROM webhooks WHERE tenant_id = ? AND id = ?", tenantId, id]], transaction = true)
+  discard c.execute(%*[["DELETE FROM outbox WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ?", id], ["DELETE FROM webhooks WHERE tenant_id = ? AND id = ?", tenantId, id]], transaction = true)
   true
 
 # ------------------------------------------------------------------ writing the events down
@@ -237,9 +237,9 @@ proc queueEvents*(c: var RqClient; now: int64; uiUrl = ""): int =
   ## for a failed step, its number), whatever the beat missed in between. Only runs made after the webhook was, and not older than three days. Returns how many rows are new.
   for w in c.selectWebhooks("WHERE w.enabled = 1", @[]):
     let since = max(now - windowSeconds, w.createdAt)
-    var sql = "SELECT r.id, r.state, r.source_commit, r.source_ref, r.source_repository, COALESCE(r.trigger_id, ''), r.fail_code, r.fail_message, CAST(r.created_at AS INTEGER), " &
-              "COALESCE((SELECT g2.path FROM groups g2 WHERE g2.id = r.group_id), '') FROM runs r WHERE r.tenant_id = ? AND CAST(r.created_at AS INTEGER) >= ?"
-    var args = @[%w.tenantId, %since]
+    var sql = "SELECT r.id, r.state, r.source_commit, r.source_ref, r.source_repository, COALESCE(r.trigger_id, ''), r.fail_code, r.fail_message, r.created_at / 1000, " &
+              "COALESCE((SELECT g2.path FROM groups g2 WHERE g2.id = r.group_id), '') FROM runs r WHERE r.tenant_id = ? AND r.created_at >= ?"
+    var args = @[%w.tenantId, %(since * 1000)]
     if w.groupId.len > 0:
       sql.add " AND r.group_id IN (SELECT id FROM groups WHERE tenant_id = ? AND (path = ? OR path LIKE ?))"      # the project and the groups under it (a name of a group has no % or _)
       args.add [%w.tenantId, %w.groupPath, %(w.groupPath & "/%")]
@@ -254,7 +254,8 @@ proc queueEvents*(c: var RqClient; now: int64; uiUrl = ""): int =
                         failCode: v[6].getStr, failMessage: v[7].getStr, createdAt: v[8].getBiggestInt, project: v[9].getStr)
     var failed = initTable[string, seq[StepFacts]]()
     if "step.failed" in w.events:
-      var q = %*["SELECT s.run_id, s.ordinal, s.attempt, COALESCE(s.exit_code, -1), COALESCE(s.termination, '') FROM steps s WHERE s.state = 'FAILED' AND s.run_id IN (" &
+      var q = %*["SELECT s.run_id, s.ordinal, s.attempt, COALESCE(a.exit_code, -1), COALESCE(a.termination, '') FROM steps s LEFT JOIN step_attempts a ON a.run_id = s.run_id AND a.ordinal = s.ordinal AND a.attempt = s.attempt " &
+                 "WHERE s.state = 'FAILED' AND s.run_id IN (" &
                  runs.mapIt("?").join(",") & ")"]
       for r in runs: q.add %r.id
       let fs = c.query(%*[q])["results"][0]{"values"}
@@ -263,8 +264,10 @@ proc queueEvents*(c: var RqClient; now: int64; uiUrl = ""): int =
     var stmts = newJArray()
     template add(run: RunFacts; event, key: string; step = StepFacts()) =
       let id = newId()
-      stmts.add %*["INSERT OR IGNORE INTO webhook_deliveries (id, webhook_id, run_id, event, ekey, body, created_at, attempts, next_at, sent_at, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, '')",
-                   id, w.id, run.id, event, key, $eventBody(event, id, run, now, uiUrl, step), now]
+      # one event, once: the key of the outbox is the webhook, the run, the event and, for a failed step, its number (a second look at the same run writes nothing)
+      stmts.add %*["INSERT OR IGNORE INTO outbox (tenant_id, topic, key, payload, created_at) VALUES (?, 'webhook', ?, ?, ?)",
+                   w.tenantId, w.id & "|" & run.id & "|" & event & "|" & key,
+                   $(%*{"id": id, "webhook_id": w.id, "run_id": run.id, "event": event, "body": $eventBody(event, id, run, now, uiUrl, step)}), now * 1000]
     for r in runs:
       if "run.started" in w.events and hasStarted(r.state):
         var started = r
@@ -281,8 +284,8 @@ proc queueEvents*(c: var RqClient; now: int64; uiUrl = ""): int =
 proc queuePing*(c: var RqClient; w: WebhookRow; now: int64): string =
   ## a row that is sent at the next beat: for a person who wants to see that the address answers
   result = newId()
-  discard c.execute(%*[["INSERT INTO webhook_deliveries (id, webhook_id, run_id, event, ekey, body, created_at, attempts, next_at, sent_at, last_error) VALUES (?, ?, '', 'ping', ?, ?, ?, 0, 0, 0, '')",
-    result, w.id, result, $pingBody(result, w.slug, now), now]])
+  discard c.execute(%*[["INSERT INTO outbox (tenant_id, topic, key, payload, created_at) VALUES (?, 'webhook', ?, ?, ?)",
+    w.tenantId, w.id & "|ping|" & result, $(%*{"id": result, "webhook_id": w.id, "run_id": "", "event": "ping", "body": $pingBody(result, w.slug, now)}), now * 1000]])
 
 # ------------------------------------------------------------------ sending
 
@@ -290,12 +293,14 @@ proc deliverDue*(c: var RqClient; now: int64; post: Poster; allowed: seq[string]
   ## The rows that are due (not sent, tried fewer than `maxAttempts` times, whose pause is over) of the webhooks that are on, at most 50 in a look. A refusal is written down with its reason and the time of
   ## the next try; an address the shard does not allow (any more) is given up at once; a secret that cannot be had now is a refusal too (nothing goes out unsigned that should be signed).
   ## Returns how many were accepted.
-  let due = c.query(%*[["SELECT d.id, d.webhook_id, d.event, d.body, d.attempts FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id " &
-    "WHERE w.enabled = 1 AND d.sent_at = 0 AND d.attempts < ? AND d.next_at <= ? ORDER BY d.created_at LIMIT 50", maxAttempts, now]])["results"][0]{"values"}
+  let due = c.query(%*[["SELECT d.id, json_extract(d.payload, '$.webhook_id'), json_extract(d.payload, '$.event'), json_extract(d.payload, '$.body'), d.attempts, json_extract(d.payload, '$.id') " &
+    "FROM outbox d JOIN webhooks w ON w.id = json_extract(d.payload, '$.webhook_id') " &
+    "WHERE d.topic = 'webhook' AND w.enabled = 1 AND d.sent_at = 0 AND d.attempts < ? AND d.next_at <= ? ORDER BY d.created_at LIMIT 50", maxAttempts, now * 1000]])["results"][0]{"values"}
   if due == nil: return
   var hooks = initTable[string, WebhookRow]()
   for v in due:
-    let id = v[0].getStr
+    let id = v[0].getBiggestInt                  # the row of the outbox
+    let deliveryId = v[5].getStr                 # what the receiver sees as X-CiNim-Delivery
     let attempts = v[4].getInt
     if v[1].getStr notin hooks:
       let l = c.selectWebhooks("WHERE w.id = ?", @[%v[1].getStr])
@@ -303,14 +308,14 @@ proc deliverDue*(c: var RqClient; now: int64; post: Poster; allowed: seq[string]
       hooks[v[1].getStr] = l[0]
     let w = hooks[v[1].getStr]
     template refuse(why: string; final = false) =
-      discard c.execute(%*[["UPDATE webhook_deliveries SET attempts = ?, next_at = ?, last_error = ? WHERE id = ?",
-        (if final: maxAttempts else: attempts + 1), now + backoffSeconds(attempts), why, id]])
+      discard c.execute(%*[["UPDATE outbox SET attempts = ?, next_at = ?, last_error = ? WHERE id = ?",
+        (if final: maxAttempts else: attempts + 1), (now + backoffSeconds(attempts)) * 1000, why, id]])
     let notAllowed = urlAllowed(w.url, allowed)
     if notAllowed.len > 0:
       refuse(notAllowed, final = true)
       continue
     let body = v[3].getStr
-    var headers = @[("Content-Type", "application/json"), ("User-Agent", "cinim-core"), ("X-CiNim-Event", v[2].getStr), ("X-CiNim-Delivery", id)]
+    var headers = @[("Content-Type", "application/json"), ("User-Agent", "cinim-core"), ("X-CiNim-Event", v[2].getStr), ("X-CiNim-Delivery", deliveryId)]
     if w.secret.len > 0:
       let value = secretOf(w)
       if value.len == 0:
@@ -319,14 +324,14 @@ proc deliverDue*(c: var RqClient; now: int64; post: Poster; allowed: seq[string]
       headers.add ("X-CiNim-Signature", signature(value, body))
     let r = post(w.url, body, headers)
     if r.ok:
-      discard c.execute(%*[["UPDATE webhook_deliveries SET sent_at = ?, attempts = ?, last_error = '' WHERE id = ?", now, attempts + 1, id]])
+      discard c.execute(%*[["UPDATE outbox SET sent_at = ?, attempts = ?, last_error = '' WHERE id = ?", now * 1000, attempts + 1, id]])
       inc result
     else:
       refuse(r.error)
 
 proc pruneDeliveries*(c: var RqClient; now: int64): int =
   ## what is done (sent, or given up) and older than three days
-  c.execute(%*[["DELETE FROM webhook_deliveries WHERE (sent_at > 0 OR attempts >= ?) AND created_at < ?", maxAttempts, now - windowSeconds]])["results"][0]{"rows_affected"}.getInt
+  c.execute(%*[["DELETE FROM outbox WHERE topic = 'webhook' AND (sent_at > 0 OR attempts >= ?) AND created_at < ?", maxAttempts, (now - windowSeconds) * 1000]])["results"][0]{"rows_affected"}.getInt
 
 proc httpPost*(url, body: string; headers: seq[(string, string)]): tuple[ok: bool, error: string] {.gcsafe.} =
   {.cast(gcsafe).}:

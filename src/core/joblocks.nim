@@ -58,7 +58,7 @@ proc finishHandOver(c: var RqClient; w: Waiter) =
   ## the lock is the waiter's: its record is written (once) and it leaves the list, and its profile is told that the run can be led again
   c.record(w.runId, w.key, lockKind, w.payload)
   discard c.execute(%*[["DELETE FROM lock_waiters WHERE id = ?", w.id]])
-  discard c.execute(%*[["UPDATE runs SET dirty = 1 WHERE id = ?", w.runId]])
+  discard c.execute(%*[["UPDATE run_live SET dirty = 1 WHERE run_id = ?", w.runId]])
   kickProfile(w.profileId)
 
 proc holderOf*(c: var RqClient; profileId, name: string): string =
@@ -73,7 +73,7 @@ proc settleName(c: var RqClient; profileId, name: string; now: int64) =
     if not fw.found: return
     let holder = c.holderOf(profileId, name)
     if holder.len == 0:
-      let got = c.execute(%*[["INSERT OR IGNORE INTO run_locks (profile_id, name, run_id, depth, acquired_at, job_key) VALUES (?, ?, ?, 1, ?, ?)", profileId, name, fw.w.runId, now, fw.w.jobKey]])
+      let got = c.execute(%*[["INSERT OR IGNORE INTO run_locks (profile_id, name, tenant_id, run_id, depth, acquired_at, job_key) SELECT ?, ?, tenant_id, id, 1, ?, ? FROM runs WHERE id = ?", profileId, name, now * 1000, fw.w.jobKey, fw.w.runId]])
       if got["results"][0]{"rows_affected"}.getInt == 0:
         # another thread took it first, or this very call was done twice and the answer is the second one's: then it is the waiter's already
         if c.holderOf(profileId, name) != fw.w.runId: return
@@ -107,11 +107,11 @@ proc acquire*(c: var RqClient; runId, profileId, name, key, payload: string; now
   # a free lock goes to the one who has waited longest: someone is ahead of this run if the list is not empty
   let ahead = c.firstWaiter(profileId, name)
   if not ahead.found:
-    let got = c.execute(%*[["INSERT OR IGNORE INTO run_locks (profile_id, name, run_id, depth, acquired_at, job_key) VALUES (?, ?, ?, 1, ?, ?)", profileId, name, runId, now, jobKey]])
+    let got = c.execute(%*[["INSERT OR IGNORE INTO run_locks (profile_id, name, tenant_id, run_id, depth, acquired_at, job_key) SELECT ?, ?, tenant_id, id, 1, ?, ? FROM runs WHERE id = ?", profileId, name, now * 1000, jobKey, runId]])
     if got["results"][0]{"rows_affected"}.getInt > 0 or c.holderOf(profileId, name) == runId:     # (or the call was done twice, and the answer is the second one's)
       c.record(runId, key, lockKind, payload)
       return true
-  discard c.execute(%*[["INSERT OR IGNORE INTO lock_waiters (run_id, profile_id, name, call_key, payload, since, job_key) VALUES (?, ?, ?, ?, ?, ?, ?)", runId, profileId, name, key, payload, now, jobKey]])
+  discard c.execute(%*[["INSERT OR IGNORE INTO lock_waiters (run_id, tenant_id, profile_id, name, call_key, payload, since, job_key) SELECT id, tenant_id, ?, ?, ?, ?, ?, ? FROM runs WHERE id = ?", profileId, name, key, payload, now * 1000, jobKey, runId]])
   c.settleName(profileId, name, now)       # the holder may have let go between the look and the entry on the list
   let again = c.query(%*[["SELECT 1 FROM lock_waiters WHERE run_id = ?", runId]])["results"][0]{"values"}
   again == nil or again.len == 0           # the list no longer holds it: the lock came to it in the meantime
@@ -174,11 +174,11 @@ proc lockView*(c: var RqClient; profileId: string; name = ""): JsonNode =
     var entry = %*{"name": n, "holder": newJNull(), "waiting": newJArray()}
     let h = c.query(%*[["SELECT l.run_id, l.job_key, l.acquired_at, l.depth, COALESCE(r.state, '') FROM run_locks l LEFT JOIN runs r ON r.id = l.run_id WHERE l.profile_id = ? AND l.name = ?", profileId, n]])["results"][0]{"values"}
     if h != nil and h.len > 0:
-      entry["holder"] = %*{"run_id": h[0][0].getStr, "job": h[0][1].getStr, "since": h[0][2].getBiggestInt, "depth": h[0][3].getInt, "run_state": h[0][4].getStr}
+      entry["holder"] = %*{"run_id": h[0][0].getStr, "job": h[0][1].getStr, "since": h[0][2].getBiggestInt div 1000, "depth": h[0][3].getInt, "run_state": h[0][4].getStr}
     let w = c.query(%*[["SELECT w.run_id, w.job_key, w.since, COALESCE(r.state, '') FROM lock_waiters w LEFT JOIN runs r ON r.id = w.run_id WHERE w.profile_id = ? AND w.name = ? ORDER BY w.id", profileId, n]])["results"][0]{"values"}
     if w != nil:
       var place = 0
       for v in w:
         inc place
-        entry["waiting"].add %*{"run_id": v[0].getStr, "job": v[1].getStr, "since": v[2].getBiggestInt, "place": place, "run_state": v[3].getStr}
+        entry["waiting"].add %*{"run_id": v[0].getStr, "job": v[1].getStr, "since": v[2].getBiggestInt div 1000, "place": place, "run_state": v[3].getStr}
     if name.len == 0 or entry["holder"].kind != JNull or entry["waiting"].len > 0: result.add entry

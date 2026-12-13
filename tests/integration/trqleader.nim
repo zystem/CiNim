@@ -227,7 +227,7 @@ suite "NFR-001 the leader of rqlite is killed under the core's writes":
     test "NFR-001 nothing acknowledged is lost: every run that was made is there with its script":
       var missing: seq[string]
       for e in acked:
-        let r = c.query(%*[["SELECT r.state, j.payload FROM runs r LEFT JOIN run_journal j ON j.run_id = r.id AND j.seq = -1 WHERE r.id = ?", e.run]])["results"][0]{"values"}
+        let r = c.query(%*[["SELECT r.state, b.source FROM runs r LEFT JOIN bundles b ON b.digest = r.bundle_digest WHERE r.id = ?", e.run]])["results"][0]{"values"}
         if r == nil or r.len == 0: missing.add e.run & ": no run"
         elif r[0][1].kind == JNull: missing.add e.run & ": no script"
         elif r[0][1].getStr != e.key: missing.add e.run & ": another script, " & r[0][1].getStr
@@ -236,7 +236,7 @@ suite "NFR-001 the leader of rqlite is killed under the core's writes":
       check acked.len > 0
 
     test "NFR-001 no run is left without its script, whatever the core was answered":
-      let r = c.query(%*[["SELECT r.id, r.created_at FROM runs r WHERE NOT EXISTS (SELECT 1 FROM run_journal j WHERE j.run_id = r.id AND j.seq = -1)"]])["results"][0]{"values"}
+      let r = c.query(%*[["SELECT r.id, r.created_at / 1000 FROM runs r WHERE NOT EXISTS (SELECT 1 FROM bundles b WHERE b.digest = r.bundle_digest) OR NOT EXISTS (SELECT 1 FROM run_live l WHERE l.run_id = r.id)"]])["results"][0]{"values"}
       var bare: seq[string]
       if r != nil:
         for v in r:

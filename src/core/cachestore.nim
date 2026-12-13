@@ -43,12 +43,12 @@ proc findEntry*(c: var RqClient; tenant, scope, wanted: string; restoreKeys: seq
       if v != nil and v.len > 0:
         result = Entry(found: true, key: v[0][0].getStr, s3Key: v[0][1].getStr, size: v[0][2].getBiggestInt, sha256: v[0][3].getStr, store: v[0][4].getStr)
         break
-  if result.found: discard c.execute(%*[["UPDATE caches SET last_used_at = ? WHERE tenant_id = ? AND scope = ? AND key = ?", now, tenant, scope, result.key]])
+  if result.found: discard c.execute(%*[["UPDATE caches SET last_used_at = ? WHERE tenant_id = ? AND scope = ? AND key = ?", now * 1000, tenant, scope, result.key]])
 
 proc beginEntry*(c: var RqClient; id, tenant, scope, key, s3Key: string; size: int64; sha256, state, uploadId: string; now: int64; store = ""): bool =
   ## False: the key is there already, stored or being uploaded (a key is immutable; a second saver gives way)
   c.execute(%*[["INSERT OR IGNORE INTO caches (id, tenant_id, scope, key, s3_key, size, sha256, state, upload_id, created_at, last_used_at, store) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    id, tenant, scope, key, s3Key, size, sha256, state, uploadId, now, now, store]])["results"][0]{"rows_affected"}.getInt > 0
+    id, tenant, scope, key, s3Key, size, sha256, state, uploadId, now * 1000, now * 1000, store]])["results"][0]{"rows_affected"}.getInt > 0
 
 proc setEntryUpload*(c: var RqClient; tenant, scope, key, uploadId: string) =
   discard c.execute(%*[["UPDATE caches SET upload_id = ? WHERE tenant_id = ? AND scope = ? AND key = ? AND state = 'uploading'", uploadId, tenant, scope, key]])
@@ -90,13 +90,12 @@ proc orgLimit*(c: var RqClient; tenant: string): CacheLimit =
   else: CacheLimit()
 
 proc groupLimit*(c: var RqClient; groupId: string): CacheLimit =
-  let v = c.query(%*[["SELECT cache_quota_bytes, cache_retention_days FROM group_settings WHERE group_id = ?", groupId]])["results"][0]{"values"}
+  let v = c.query(%*[["SELECT cache_quota_bytes, cache_retention_days FROM group_policy WHERE group_id = ?", groupId]])["results"][0]{"values"}
   if v != nil and v.len > 0: CacheLimit(quota: v[0][0].getBiggestInt, retentionDays: v[0][1].getBiggestInt)
   else: CacheLimit()
 
 proc setGroupLimit*(c: var RqClient; groupId: string; quota, retentionDays: int64) =
-  discard c.execute(%*[["INSERT INTO group_settings (group_id, cache_quota_bytes, cache_retention_days) VALUES (?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET " &
-    "cache_quota_bytes = excluded.cache_quota_bytes, cache_retention_days = excluded.cache_retention_days", groupId, quota, retentionDays]])
+  discard c.execute(%*[["UPDATE group_policy SET cache_quota_bytes = ?, cache_retention_days = ? WHERE group_id = ?", quota, retentionDays, groupId]])
 
 func validGroupLimit*(quota, retentionDays: int64): string =
   ## "" if a group may have these (0 is nothing of its own)
@@ -159,7 +158,7 @@ proc sweepCaches*(c: var RqClient; ss: StoreSet; now: int64; shardRetention = de
       let retention = c.retentionSeconds(sc[0].getStr, sc[1].getStr, shardRetention)
       if retention <= 0: continue
       let v = c.query(%*[["SELECT id, s3_key, store FROM caches WHERE tenant_id = ? AND scope = ? AND state = 'stored' AND last_used_at < ? ORDER BY last_used_at LIMIT ?",
-        sc[0].getStr, sc[1].getStr, now - retention, batch]])["results"][0]{"values"}
+        sc[0].getStr, sc[1].getStr, (now - retention) * 1000, batch]])["results"][0]{"values"}
       if v != nil:
         for row in v:
           if dropObject(ss, row[2].getStr, row[1].getStr):
@@ -167,7 +166,7 @@ proc sweepCaches*(c: var RqClient; ss: StoreSet; now: int64; shardRetention = de
             inc result.expired
           else: inc result.failed
   if abandonAfter > 0:
-    let v = c.query(%*[["SELECT id, s3_key, upload_id, store FROM caches WHERE state = 'uploading' AND created_at < ? ORDER BY created_at LIMIT ?", now - abandonAfter, batch]])["results"][0]{"values"}
+    let v = c.query(%*[["SELECT id, s3_key, upload_id, store FROM caches WHERE state = 'uploading' AND created_at < ? ORDER BY created_at LIMIT ?", (now - abandonAfter) * 1000, batch]])["results"][0]{"values"}
     if v != nil:
       for row in v:
         var gone = true
@@ -197,15 +196,15 @@ proc listCaches*(c: var RqClient; tenant, groupPath: string; limit = 500): seq[C
     "WHERE c.tenant_id = ?" & inPool & " ORDER BY c.last_used_at DESC, c.key LIMIT ?", tenant, gp, gp, gp, gp, max(1, min(limit, 1000))]])["results"][0]{"values"}
   if v != nil:
     for row in v:
-      result.add CacheRow(groupPath: row[0].getStr, key: row[1].getStr, state: row[2].getStr, size: row[3].getBiggestInt, createdAt: row[4].getBiggestInt,
-                          lastUsedAt: row[5].getBiggestInt, sha256: row[6].getStr)
+      result.add CacheRow(groupPath: row[0].getStr, key: row[1].getStr, state: row[2].getStr, size: row[3].getBiggestInt, createdAt: row[4].getBiggestInt div 1000,
+                          lastUsedAt: row[5].getBiggestInt div 1000, sha256: row[6].getStr)
 
 proc poolUsage*(c: var RqClient; tenant: string; shardQuota: int64): seq[PoolUse] =
   ## What each limit that binds holds now: the organisation's (its own quota, else the shard's; -1 is none) and those of the groups that have one of their own
   let o = c.orgLimit(tenant)
   let oq = if o.quota == 0: shardQuota elif o.quota < 0: 0'i64 else: o.quota
   result.add PoolUse(name: "organization", quota: oq, bytes: c.bytesHeld(tenant))
-  let v = c.query(%*[["SELECT g.path, s.cache_quota_bytes FROM group_settings s JOIN groups g ON g.id = s.group_id WHERE g.tenant_id = ? AND s.cache_quota_bytes > 0 ORDER BY g.path", tenant]])["results"][0]{"values"}
+  let v = c.query(%*[["SELECT g.path, s.cache_quota_bytes FROM group_policy s JOIN groups g ON g.id = s.group_id WHERE g.tenant_id = ? AND s.cache_quota_bytes > 0 ORDER BY g.path", tenant]])["results"][0]{"values"}
   if v != nil:
     for row in v:
       let p = Pool(quota: row[1].getBiggestInt, groupPath: row[0].getStr)

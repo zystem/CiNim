@@ -10,9 +10,9 @@ unenrolledControllers = true       # the controllers of these tests have no iden
 proc addStep(c: var RqClient; runId, profileId: string; ordinal: int; queuedAt: int; state = "PENDING") =
   ## what a host call of the executor leaves behind: a step of the run, in the given state
   let jobId = newId()
-  discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, ?, 'RUNNING', ?)", jobId, runId, "j" & $ordinal, profileId]])
-  discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) " &
-    "VALUES (?, ?, ?, ?, 'sh', ?, ?, 'alpine', 'true', '', ?)", newId(), runId, jobId, ordinal, state, profileId, $queuedAt]])
+  discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, ?, 'RUNNING', ?)", jobId, runId, "j" & $ordinal, profileId]])
+  discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) " &
+    "VALUES (?, 't1', ?, ?, ?, 'sh', ?, ?, 'alpine', 'true', '', ?)", newId(), runId, jobId, ordinal, state, profileId, $queuedAt]])
 
 proc handedOut(resp: PollResponse): seq[string] =
   for cmd in resp.commands:

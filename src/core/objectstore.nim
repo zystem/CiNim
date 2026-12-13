@@ -67,7 +67,7 @@ proc setOrgStorage*(c: var RqClient; tenant, purpose, store, by: string; now: in
   if known.stores.allIt(it.name != store): return "no such store: " & store
   discard c.execute(%*[["INSERT INTO org_storage (tenant_id, purpose, store_name, updated_by, updated_at) VALUES (?, ?, ?, ?, ?) " &
     "ON CONFLICT(tenant_id, purpose) DO UPDATE SET store_name = excluded.store_name, updated_by = excluded.updated_by, updated_at = excluded.updated_at",
-    tenant, purpose, store, by, now]])
+    tenant, purpose, store, by, now * 1000]])
   ""
 
 proc storeFor*(c: var RqClient; tenant, purpose: string): string =
@@ -113,7 +113,7 @@ proc recordArtifact*(c: var RqClient; id, tenant, runId: string; step: int; path
   discard c.execute(%*[["INSERT INTO artifacts (id, tenant_id, run_id, step_ordinal, path, s3_key, size, sha256, state, created_at, upload_id, store) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " &
     "ON CONFLICT(run_id, path) DO UPDATE SET step_ordinal = excluded.step_ordinal, size = excluded.size, sha256 = excluded.sha256, state = excluded.state, " &
     "created_at = excluded.created_at, upload_id = excluded.upload_id, store = excluded.store",
-    id, tenant, runId, step, path, key, size, sha256, state, now, uploadId, store]])
+    id, tenant, runId, step, path, key, size, sha256, state, now * 1000, uploadId, store]])
 
 proc uploadingRow*(c: var RqClient; runId, path: string): tuple[found: bool, key, uploadId: string, size: int64, store: string] =
   let r = c.query(%*[["SELECT s3_key, upload_id, size, store FROM artifacts WHERE run_id = ? AND path = ? AND state = 'uploading'", runId, path]])
@@ -144,7 +144,7 @@ proc listArtifacts*(c: var RqClient; runId: string): JsonNode =
   let r = c.query(%*[["SELECT path, size, sha256, step_ordinal, created_at FROM artifacts WHERE run_id = ? AND state = 'stored' ORDER BY path", runId]])
   let v = r["results"][0]{"values"}
   if v != nil:
-    for row in v: result.add %*{"path": row[0].getStr, "size": row[1].getBiggestInt, "sha256": row[2].getStr, "step": row[3].getInt, "created_at": row[4].getBiggestInt}
+    for row in v: result.add %*{"path": row[0].getStr, "size": row[1].getBiggestInt, "sha256": row[2].getStr, "step": row[3].getInt, "created_at": row[4].getBiggestInt div 1000}
 
 proc storedArtifact*(c: var RqClient; runId, path: string): tuple[found: bool, key: string, size: int64, sha256, store: string] =
   let r = c.query(%*[["SELECT s3_key, size, sha256, store FROM artifacts WHERE run_id = ? AND path = ? AND state = 'stored'", runId, path]])

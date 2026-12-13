@@ -54,10 +54,10 @@ suite "D-61 the artifacts of a step, sent straight to the storage module":
     let now = getTime().toUnix()
     let runId = co.createRun("return 1", org, prof)
     let jobId = newId()
-    discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'job-1', 'RUNNING', ?)", jobId, runId, prof]])
-    discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at, attempt, claimed_at) " &
-      "VALUES (?, ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), runId, jobId, prof,
-      """{"artifacts":{"upload":["dist/**"],"download":["dist"]}}""", now]])
+    discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'job-1', 'RUNNING', ?)", jobId, runId, prof]])
+    discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at, attempt, claimed_at) " &
+      "VALUES (?, 't1', ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), runId, jobId, prof,
+      """{"artifacts":{"upload":["dist/**"],"download":["dist"]}}""", now * 1000]])
     proc req(op, path: string; direct = true): artifactingest.ArtifactRequest =
       artifactingest.ArtifactRequest(step: artifactingest.StepRef(run_id: runId, seq: 0, attempt: 1), job_token: stepToken(master, runId, 0, 1), op: op, path: path, direct: direct)
     let data = "x".repeat(30) & "y".repeat(10)

@@ -112,7 +112,7 @@ suite "D-100 the answer from the pull request":
       let id = waiting("a".repeat(40))
       let r = c.answerFromHost(org, slug, app, "ci/app", "github", ev("bossgh", "reject", "a".repeat(40)), now)
       check r.body["answers"][0]["outcome"].getStr == "aoRejected" and stateOf(id) == "ABORTED" and "from the pull request" in co.getRun(id)["failure"]["message"].getStr
-      check c.query(%*[["SELECT detail FROM audit_log WHERE action = 'run.reject' AND target = ?", id]])["results"][0]["values"][0][0].getStr.contains("via github as bossgh")
+      check c.query(%*[["SELECT detail FROM audit_events WHERE action = 'run.reject' AND resource = ?", id]])["results"][0]["values"][0][0].getStr.contains("via github as bossgh")
     test "GitHub: the commit of a comment is asked of the host with the token of the project":
       putEnv("CINIM_STATUS_API_URLS", "http://127.0.0.1:24884")
       let t = StatusTarget(provider: "github", repository: "o/r", secret: "GH", apiUrl: "http://127.0.0.1:24884")

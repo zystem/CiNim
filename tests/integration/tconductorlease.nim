@@ -62,14 +62,14 @@ suite "RUN-004 leases to a conductor":
       check lease(a, "c-a", 10) == ids[0 .. 1]                  # two places of the organisation
       check c.activeRuns(a) == 2
       check lease(a, "c-a", 10).len == 0                        # both are held (or waiting for a step): the others wait in the queue of runs
-      discard c.execute(%*[["UPDATE runs SET state = 'OK', lease_until = 0 WHERE id = ?", ids[0]]])
+      discard c.execute(%*[["UPDATE runs SET state = 'OK' WHERE id = ?", ids[0]], ["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", ids[0]]])
       check lease(a, "c-a", 10) == @[ids[2]]                    # a place is free again
     test "a run that was led and waits for its step goes back to a conductor without a new place":
       let a = newOrg(podLimit = 1)
       let r1 = co.createRun("return 1", "t1", a)
       let r2 = co.createRun("return 1", "t1", a)
       check lease(a, "c-a", 5) == @[r1]
-      discard c.execute(%*[["UPDATE runs SET lease_until = 0 WHERE id = ?", r1]])    # suspended, given back
+      discard c.execute(%*[["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", r1]])    # suspended, given back
       check lease(a, "c-a", 5) == @[r1]                          # again r1 - it holds the place; r2 still waits
       check lease(a, "c-a", 5).len == 0
       check r2.len > 0
@@ -77,7 +77,7 @@ suite "RUN-004 leases to a conductor":
       let a = newOrg()
       let r = co.createRun("return 1", "t1", a)
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'j', 'RUNNING', ?)", jobId, r, a]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) " &
-        "VALUES (?, ?, ?, 1, 'sh', 'PENDING', ?, 'alpine', 'true', '', '1')", newId(), r, jobId, a]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'j', 'RUNNING', ?)", jobId, r, a]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) " &
+        "VALUES (?, 't1', ?, ?, 1, 'sh', 'PENDING', ?, 'alpine', 'true', '', '1')", newId(), r, jobId, a]])
       check lease(a, "c-a", 5).len == 0

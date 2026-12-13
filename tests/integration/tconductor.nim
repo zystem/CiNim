@@ -89,7 +89,7 @@ suite "RUN-009 the conductor":
       check steps == 1
       check stateOf(r) == "RUNNING"
       sleep 1000
-      check c.query(%*[["SELECT lease_until FROM runs WHERE id = ?", r]])["results"][0]["values"][0][0].getInt == 0     # given back while it waits
+      check c.query(%*[["SELECT lease_until / 1000 FROM run_live WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 0     # given back while it waits
       let step = c.query(%*[["SELECT ordinal FROM steps WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt
       discard c.execute(%*[["UPDATE steps SET state = 'RUNNING' WHERE run_id = ?", r]])
       applyTransition(c, defaultPolicy(), PodTransition(step: StepRef(run_id: r, seq: uint32(step), attempt: 1),
@@ -172,7 +172,7 @@ suite "RUN-009 the conductor":
         false
       check waitCommands(@["a1", "b1", "c1"])                                  # all three first steps at once
       sleep 500
-      check c.query(%*[["SELECT lease_until FROM runs WHERE id = ?", r]])["results"][0]["values"][0][0].getInt == 0       # the run waits without a lease
+      check c.query(%*[["SELECT lease_until / 1000 FROM run_live WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 0       # the run waits without a lease
       finishStep(r, ordinalOf("c1"))                                            # c goes on at once; a and b still wait for their Pods
       check waitCommands(@["a1", "b1", "c2"])
       finishStep(r, ordinalOf("a1"))

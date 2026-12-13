@@ -2,7 +2,7 @@
 ## after `liveness_timeout` (against a real rqlite). Needs CINIM_RQLITE_URL; otherwise the suite is skipped.
 import std/[unittest, json, os, times]
 import common/rqlite
-import core/[schema, scheduler, components]
+import core/[schema, scheduler, components, shimmem]
 
 let url = getEnv("CINIM_RQLITE_URL")
 
@@ -20,9 +20,10 @@ suite "RUN-017 the watchdog counts heartbeats":
       let r = co.createRun("return 1")
       let long = getTime().toUnix() - 1200
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'j', 'RUNNING', ?)", jobId, r, defaultProfile]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at, claimed_at, shim_n, shim_phase, shim_seen_at) " &
-        "VALUES (?, ?, ?, 7, 'sh', 'RUNNING', ?, 'alpine', 'true', '', '1', ?, 3, 'running', ?)", newId(), r, jobId, defaultProfile, long, long]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'j', 'RUNNING', ?)", jobId, r, defaultProfile]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at, claimed_at) " &
+        "VALUES (?, 't1', ?, ?, 7, 'sh', 'RUNNING', ?, 'alpine', 'true', '', 1, ?)", newId(), r, jobId, defaultProfile, long * 1000]])
+      discard shimPut(r, 7, 1, 3, "running", "", "channel", long)         # the state of the shim is in the memory of the core (core/shimmem.nim)
       (r, 7)
     proc stateOf(r: string): string =
       c.query(%*[["SELECT state FROM steps WHERE run_id = ?", r]])["results"][0]["values"][0][0].getStr

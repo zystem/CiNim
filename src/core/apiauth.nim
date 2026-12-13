@@ -12,7 +12,7 @@
 import std/[json, strutils, times, sysrand, sets, tables, algorithm]
 import crunchy
 import ../common/[rqlite, ctrlauth]
-import rbac
+import rbac, loginmem
 import ../common/sodiumpw
 export rbac
 
@@ -201,7 +201,7 @@ func mayCall*(p: Principal; meth, path: string): bool =
 proc createApiToken*(c: var RqClient; name, scope: string; expiresAt, now: int64): tuple[id, token: string] =
   let t = mintToken()
   discard c.execute(%*[["INSERT INTO api_tokens (id, name, secret_hash, scope, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-                        t.id, name, secretHash(t.secret), scope, now, expiresAt]])
+                        t.id, name, secretHash(t.secret), scope, now * 1000, expiresAt * 1000]])
   (t.id, t.token)
 
 proc rotateApiToken*(c: var RqClient; id: string; now: int64): tuple[ok: bool, id, token: string] =
@@ -213,8 +213,8 @@ proc rotateApiToken*(c: var RqClient; id: string; now: int64): tuple[ok: bool, i
   let name = vals[0][0].getStr
   discard c.execute(%*[
     ["INSERT INTO api_tokens (id, name, secret_hash, scope, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-     t.id, name, secretHash(t.secret), vals[0][1].getStr, now, vals[0][2].getBiggestInt],
-    ["UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at = 0", now, id]], transaction = true)
+     t.id, name, secretHash(t.secret), vals[0][1].getStr, now * 1000, vals[0][2].getBiggestInt],
+    ["UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at = 0", now * 1000, id]], transaction = true)
   (true, t.id, t.token)
 
 type TokenRestrict* = object
@@ -290,12 +290,12 @@ proc listOwnTokens*(c: var RqClient; user: string): JsonNode =
   let vals = c.query(%*[["SELECT id, name, created_at, expires_at, last_used_at, revoked_at, restrict FROM api_tokens WHERE scope = ? ORDER BY created_at", userScope(user)]])["results"][0]{"values"}
   if vals != nil:
     for v in vals:
-      var item = %*{"id": v[0].getStr, "name": v[1].getStr, "created_at": v[2].getBiggestInt, "expires_at": v[3].getBiggestInt, "last_used_at": v[4].getBiggestInt, "revoked_at": v[5].getBiggestInt}
+      var item = %*{"id": v[0].getStr, "name": v[1].getStr, "created_at": v[2].getBiggestInt div 1000, "expires_at": v[3].getBiggestInt div 1000, "last_used_at": v[4].getBiggestInt div 1000, "revoked_at": v[5].getBiggestInt div 1000}
       if v[6].getStr.len > 0: item["restrict"] = (try: parseJson(v[6].getStr) except JsonParsingError: newJNull())
       result.add item
 
 proc revokeOwnToken*(c: var RqClient; user, id: string; now: int64): bool =
-  c.execute(%*[["UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND scope = ? AND revoked_at = 0", now, id, userScope(user)]])["results"][0]{"rows_affected"}.getInt > 0
+  c.execute(%*[["UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND scope = ? AND revoked_at = 0", now * 1000, id, userScope(user)]])["results"][0]{"rows_affected"}.getInt > 0
 
 proc listApiTokens*(c: var RqClient): JsonNode =
   ## never the secret, nor its hash
@@ -304,11 +304,11 @@ proc listApiTokens*(c: var RqClient): JsonNode =
   let vals = r["results"][0]{"values"}
   if vals != nil:
     for v in vals:
-      result.add %*{"id": v[0].getStr, "name": v[1].getStr, "scope": v[2].getStr, "created_at": v[3].getBiggestInt,
-                    "expires_at": v[4].getBiggestInt, "last_used_at": v[5].getBiggestInt, "revoked_at": v[6].getBiggestInt}
+      result.add %*{"id": v[0].getStr, "name": v[1].getStr, "scope": v[2].getStr, "created_at": v[3].getBiggestInt div 1000,
+                    "expires_at": v[4].getBiggestInt div 1000, "last_used_at": v[5].getBiggestInt div 1000, "revoked_at": v[6].getBiggestInt div 1000}
 
 proc revokeApiToken*(c: var RqClient; id: string; now: int64): bool =
-  let r = c.execute(%*[["UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at = 0", now, id]])
+  let r = c.execute(%*[["UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at = 0", now * 1000, id]])
   r["results"][0]{"rows_affected"}.getInt > 0
 
 # ------------------------------------------------------------------ users and roles (IAM-001)
@@ -340,7 +340,7 @@ proc userRoles*(c: var RqClient; name: string; now = 0'i64): tuple[found, disabl
   ## the user; the roles it has at the shard level (the ones every organisation inherits); every binding, at the shard and in an organisation; and what they give (D-84).
   ## A binding whose term has passed (`expires_at`, D-92) is not read at all: it gives nothing and is not listed.
   let at = if now > 0: now else: getTime().toUnix()
-  let r = c.query(%*[["SELECT disabled, must_change FROM users WHERE name = ?", name], ["SELECT role, scope, source, expires_at, only_own, refs FROM role_bindings WHERE user_name = ? AND (expires_at = 0 OR expires_at > ?) ORDER BY scope, role", name, at]])
+  let r = c.query(%*[["SELECT disabled, must_change FROM users WHERE name = ?", name], ["SELECT role, scope, source, expires_at, only_own, refs FROM role_bindings WHERE user_name = ? AND (expires_at = 0 OR expires_at > ?) ORDER BY scope, role", name, at * 1000]])
   let u = r["results"][0]{"values"}
   if u == nil or u.len == 0: return
   result.found = true
@@ -354,7 +354,7 @@ proc userRoles*(c: var RqClient; name: string; now = 0'i64): tuple[found, disabl
       let scope = v[1].getStr
       if scope == shardScope and not allowedAtShard(role):
         continue                                      # D-90: the shard has no users but administrators: a role of another kind given there is no right
-      let cond = conditionOf(v[3].getBiggestInt, v[4].getInt > 0, v[5].getStr)
+      let cond = conditionOf(v[3].getBiggestInt div 1000, v[4].getInt > 0, v[5].getStr)
       result.bindings.add (role, scope, v[2].getStr, cond)
       if scope == shardScope: result.roles.add role
       if role notin known: known[role] = c.rolePermissions(role)
@@ -365,13 +365,13 @@ proc userRoles*(c: var RqClient; name: string; now = 0'i64): tuple[found, disabl
     for t in tv:
       let slug = t[0].getStr
       let subject = "team:" & slug & "/" & t[1].getStr
-      let tb = c.query(%*[["SELECT role, scope, expires_at, only_own, refs FROM role_bindings WHERE user_name = ? AND (expires_at = 0 OR expires_at > ?) ORDER BY scope, role", subject, at]])["results"][0]{"values"}
+      let tb = c.query(%*[["SELECT role, scope, expires_at, only_own, refs FROM role_bindings WHERE user_name = ? AND (expires_at = 0 OR expires_at > ?) ORDER BY scope, role", subject, at * 1000]])["results"][0]{"values"}
       if tb != nil:
         for b in tb:
           let scope = b[1].getStr
           if scope != "org:" & slug and not scope.startsWith("org:" & slug & "/"): continue
           let role = b[0].getStr
-          let cond = conditionOf(b[2].getBiggestInt, b[3].getInt > 0, b[4].getStr)
+          let cond = conditionOf(b[2].getBiggestInt div 1000, b[3].getInt > 0, b[4].getStr)
           result.bindings.add (role, scope, subject, cond)
           if role notin known: known[role] = c.rolePermissions(role)
           result.grants.addRole(scope, known[role], cond)
@@ -395,7 +395,7 @@ proc bootstrapAdminUser*(c: var RqClient; now: int64): seq[UserCredential] =
   if have > 0: return
   let pw = mintPassword()
   discard c.execute(%*[
-    ["INSERT OR IGNORE INTO users (name, password_hash, created_at, must_change) VALUES (?, ?, ?, 1)", roleAdmin, passwordHash(pw), now],
+    ["INSERT OR IGNORE INTO users (name, password_hash, created_at, must_change) VALUES (?, ?, ?, 1)", roleAdmin, passwordHash(pw), now * 1000],
     ["INSERT OR IGNORE INTO role_bindings (user_name, role, scope) VALUES (?, ?, ?)", roleAdmin, roleAdmin, shardScope]], transaction = true)
   @[UserCredential(user: roleAdmin, role: roleAdmin, password: pw, token: c.newUserToken(roleAdmin, now))]
 
@@ -404,7 +404,7 @@ proc createUser*(c: var RqClient; name, role, password: string; now: int64; scop
   ## by the caller). The scope is always given: there is no default that could make a user with no right. False if the name is taken.
   if c.userRoles(name).found: return false
   discard c.execute(%*[
-    ["INSERT INTO users (name, password_hash, created_at) VALUES (?, ?, ?)", name, passwordHash(password), now],
+    ["INSERT INTO users (name, password_hash, created_at) VALUES (?, ?, ?)", name, passwordHash(password), now * 1000],
     ["INSERT INTO role_bindings (user_name, role, scope) VALUES (?, ?, ?)", name, role, scope]], transaction = true)
   true
 
@@ -428,14 +428,14 @@ proc deleteUser*(c: var RqClient; name: string; now: int64): bool =
   ## The user, the bindings and every token of the user are gone. False if there is no such user.
   if not c.userRoles(name).found: return false
   discard c.execute(%*[
-    ["UPDATE api_tokens SET revoked_at = ? WHERE scope = ? AND revoked_at = 0", now, userScope(name)],
+    ["UPDATE api_tokens SET revoked_at = ? WHERE scope = ? AND revoked_at = 0", now * 1000, userScope(name)],
     ["DELETE FROM role_bindings WHERE user_name = ?", name],
     ["DELETE FROM team_members WHERE user_name = ?", name],
     ["DELETE FROM user_mfa WHERE user_name = ?", name],
     ["DELETE FROM webauthn_credentials WHERE user_name = ?", name],
-    ["DELETE FROM webauthn_challenges WHERE user_name = ?", name],
-    ["DELETE FROM step_secrets WHERE tenant_id = '~mfa' AND name = ?", name],
+    ["DELETE FROM secrets WHERE tenant_id = '~mfa' AND name = ?", name],
     ["DELETE FROM users WHERE name = ?", name]], transaction = true)
+  forgetUser(name)                    # the challenges and tickets of the person live in the memory of the core
   true
 
 proc listRoles*(c: var RqClient): JsonNode =
@@ -528,7 +528,7 @@ proc listMembers*(c: var RqClient; scope: string; now = 0'i64): JsonNode =
         cur = v[0].getStr
         result.add %*{"user": cur, "roles": []}
       result[result.len - 1]["roles"].add %v[1].getStr
-      let view = conditionView(conditionOf(v[2].getBiggestInt, v[3].getInt > 0, v[4].getStr), at)
+      let view = conditionView(conditionOf(v[2].getBiggestInt div 1000, v[3].getInt > 0, v[4].getStr), at)
       if view.len > 0:
         if not result[result.len - 1].hasKey("conditions"): result[result.len - 1]["conditions"] = newJObject()
         result[result.len - 1]["conditions"][v[1].getStr] = view
@@ -557,7 +557,7 @@ proc setMember*(c: var RqClient; scope, user: string; roles: seq[string]; conds 
   stmts.add %*["DELETE FROM role_bindings WHERE user_name = ? AND scope = ? AND source = ''", user, scope]          # the roles that come from a directory are the directory's to give and take away (D-87)
   for r in roles:
     let cd = conds.getOrDefault(r)
-    stmts.add %*["INSERT OR IGNORE INTO role_bindings (user_name, role, scope, expires_at, only_own, refs) VALUES (?, ?, ?, ?, ?, ?)", user, r, scope, cd.expiresAt, (if cd.onlyOwn: 1 else: 0), cd.refs.join("\n")]
+    stmts.add %*["INSERT OR IGNORE INTO role_bindings (user_name, role, scope, expires_at, only_own, refs) VALUES (?, ?, ?, ?, ?, ?)", user, r, scope, cd.expiresAt * 1000, (if cd.onlyOwn: 1 else: 0), cd.refs.join("\n")]
   discard c.execute(stmts, transaction = true)
 
 proc resetUserCredentials*(c: var RqClient; user: string; now: int64): tuple[ok: bool, cred: UserCredential] =
@@ -569,7 +569,7 @@ proc resetUserCredentials*(c: var RqClient; user: string; now: int64): tuple[ok:
     ["UPDATE users SET password_hash = ?, must_change = 1 WHERE name = ?", passwordHash(pw), user],
     ["DELETE FROM webauthn_credentials WHERE user_name = ?", user],
     ["DELETE FROM user_mfa WHERE user_name = ?", user],          # D-101: a lost password is often a lost phone: the reset turns the second factor off, the person sets it up again
-    ["UPDATE api_tokens SET revoked_at = ? WHERE scope = ? AND revoked_at = 0", now, userScope(user)]], transaction = true)
+    ["UPDATE api_tokens SET revoked_at = ? WHERE scope = ? AND revoked_at = 0", now * 1000, userScope(user)]], transaction = true)
   let role = if u.roles.len > 0: u.roles[0] else: ""
   (true, UserCredential(user: user, role: role, password: pw, token: c.newUserToken(user, now)))
 
@@ -586,7 +586,7 @@ proc listUsers*(c: var RqClient): JsonNode =
         if isOrgScope(b.scope):
           if not inOrgs.hasKey(b.scope[4 .. ^1]): inOrgs[b.scope[4 .. ^1]] = newJArray()
           inOrgs[b.scope[4 .. ^1]].add %b.role
-      result.add %*{"name": v[0].getStr, "roles": u.roles, "organizations": inOrgs, "source": v[4].getStr, "scope": shardScope, "created_at": v[1].getBiggestInt, "disabled": v[2].getInt > 0, "disabled_by": (if v[2].getInt == 1: "administrator" elif v[2].getInt == 2: "directory" else: ""), "password_change_required": v[3].getInt > 0}
+      result.add %*{"name": v[0].getStr, "roles": u.roles, "organizations": inOrgs, "source": v[4].getStr, "scope": shardScope, "created_at": v[1].getBiggestInt div 1000, "disabled": v[2].getInt > 0, "disabled_by": (if v[2].getInt == 1: "administrator" elif v[2].getInt == 2: "directory" else: ""), "password_change_required": v[3].getInt > 0}
 
 proc passwordIs*(c: var RqClient; user, password: string): bool =
   ## whether this is the user's password. For a user who does not exist the same work is done (a hash is made), so that the time does not tell.
@@ -603,7 +603,7 @@ proc changePassword*(c: var RqClient; user, password: string; now: int64; keepTo
   if not c.userRoles(user).found: return
   let r = c.execute(%*[
     ["UPDATE users SET password_hash = ?, must_change = 0 WHERE name = ?", passwordHash(password), user],
-    ["UPDATE api_tokens SET revoked_at = ? WHERE scope = ? AND name = ? AND id != ? AND revoked_at = 0", now, userScope(user), "login " & user, keepToken]],
+    ["UPDATE api_tokens SET revoked_at = ? WHERE scope = ? AND name = ? AND id != ? AND revoked_at = 0", now * 1000, userScope(user), "login " & user, keepToken]],
     transaction = true)
   (true, r["results"][1]{"rows_affected"}.getInt)
 
@@ -764,7 +764,7 @@ proc createRestrictedToken*(c: var RqClient; user, name: string; r: TokenRestric
   var j = %*{"permissions": r.permissions}
   if r.organization.len > 0: j["organization"] = %r.organization
   if r.group.len > 0: j["group"] = %r.group
-  discard c.execute(%*[["INSERT INTO api_tokens (id, name, secret_hash, scope, created_at, expires_at, restrict) VALUES (?, ?, ?, ?, ?, ?, ?)", t.id, name, secretHash(t.secret), userScope(user), now, expiresAt, $j]])
+  discard c.execute(%*[["INSERT INTO api_tokens (id, name, secret_hash, scope, created_at, expires_at, restrict) VALUES (?, ?, ?, ?, ?, ?, ?)", t.id, name, secretHash(t.secret), userScope(user), now * 1000, expiresAt * 1000, $j]])
   (t.id, t.token, "")
 
 const
@@ -797,8 +797,8 @@ proc mintStepToken*(c: var RqClient; runId: string; step, attempt: int; perms: s
     if not held.holds(p, slug, path): return ("", "the person who started the run does not hold " & p & " for " & slug & (if path.len > 0: "/" & path else: ""))
   let name = "step " & runId & "/" & $step & "/" & $attempt
   let t = mintToken()
-  discard c.execute(%*[["UPDATE api_tokens SET revoked_at = ? WHERE name = ? AND revoked_at = 0", now, name],
-    ["INSERT INTO api_tokens (id, name, secret_hash, scope, created_at, expires_at, restrict) VALUES (?, ?, ?, ?, ?, ?, ?)", t.id, name, secretHash(t.secret), "run:" & runId, now, now + stepTokenSeconds, $(%*{"permissions": perms})]], transaction = true)
+  discard c.execute(%*[["UPDATE api_tokens SET revoked_at = ? WHERE name = ? AND revoked_at = 0", now * 1000, name],
+    ["INSERT INTO api_tokens (id, name, secret_hash, scope, created_at, expires_at, restrict) VALUES (?, ?, ?, ?, ?, ?, ?)", t.id, name, secretHash(t.secret), "run:" & runId, now * 1000, (now + stepTokenSeconds) * 1000, $(%*{"permissions": perms})]], transaction = true)
   (t.token, "")
 
 proc authenticate*(c: var RqClient; adminToken, bearer: string; now: int64): Principal =
@@ -815,7 +815,7 @@ proc authenticate*(c: var RqClient; adminToken, bearer: string; now: int64): Pri
   let row = vals[0]
   if not constantTimeEqual(secretHash(t.secret), row[0].getStr): return Principal(why: "unknown")
   if row[4].getBiggestInt > 0: return Principal(why: "revoked")
-  if row[3].getBiggestInt > 0 and now >= row[3].getBiggestInt: return Principal(why: "expired")
+  if row[3].getBiggestInt > 0 and now * 1000 >= row[3].getBiggestInt: return Principal(why: "expired")
   let userName = userOfScope(row[1].getStr)
   if userName.len > 0:
     # a token of a user: the rights are the user's roles now, so that taking a role away or switching the user off works at once
@@ -841,6 +841,6 @@ proc authenticate*(c: var RqClient; adminToken, bearer: string; now: int64): Pri
     result = principalOf(row[1].getStr)
   result.name = row[2].getStr
   result.id = t.id
-  if result.ok and now - row[5].getBiggestInt >= touchEvery:
-    try: discard c.execute(%*[["UPDATE api_tokens SET last_used_at = ? WHERE id = ?", now, t.id]])
+  if result.ok and now - row[5].getBiggestInt div 1000 >= touchEvery:
+    try: discard c.execute(%*[["UPDATE api_tokens SET last_used_at = ? WHERE id = ?", now * 1000, t.id]])
     except CatchableError: discard         # the use is still allowed; the time of use is bookkeeping

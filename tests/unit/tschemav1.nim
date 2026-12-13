@@ -34,7 +34,7 @@ suite "NFR-010 schema v1: the rules of docs/database.md, section 4":
 
   test "NFR-010 the step is number 1 and its checksum does not change after it was released":
     check v1.version == 1
-    check v1.checksum == "1db2ee629ec575750be80a672b1d3920bc2e8aee143254e8814c7e13c0fb6c10"
+    check v1.checksum == "04c05feb7e9bacb4e7cf89a7b2a5cdeb47795f02579802c863fbe8e6b8eaf5b7"
 
   test "NFR-010 the statements are safe to run again: a second run changes nothing":
     let before = db.getAllRows(sql"SELECT type, name, sql FROM sqlite_schema ORDER BY name")

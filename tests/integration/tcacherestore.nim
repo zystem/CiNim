@@ -3,7 +3,7 @@
 ## Needs CINIM_RQLITE_URL.
 import std/[unittest, json, os, times, options]
 import common/[rqlite, ctrlauth, shimstate]
-import core/[schema, scheduler, loggate, logcircuit]
+import core/[schema, scheduler, loggate, logcircuit, shimmem]
 
 let url = getEnv("CINIM_RQLITE_URL")
 unenrolledControllers = true       # the controllers of these tests have no identity (T-46)
@@ -25,9 +25,9 @@ suite "DAT-004 the answer of a cache restore step":
     proc runWithStep(opts: string): string =
       let r = co.createRun("return 1", org, prof)
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'job-1', 'RUNNING', ?)", jobId, r, prof]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at, attempt, claimed_at) " &
-        "VALUES (?, ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), r, jobId, prof, opts, now()]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'job-1', 'RUNNING', ?)", jobId, r, prof]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at, attempt, claimed_at) " &
+        "VALUES (?, 't1', ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), r, jobId, prof, opts, now() * 1000]])
       r
     proc shimLine(run: string; restored: seq[string]; n = 9): string =
       $toJson(ShimState(run: run, seq: 0, attempt: 1, n: n, event: seDone, phase: spDone, cmdStarted: true, cmdExit: some(0), logs: lsDelivered, result: "success",
@@ -51,12 +51,12 @@ suite "DAT-004 the answer of a cache restore step":
       check journalled(r) == "0\n"
     test "the shim state stored with the step is used when the transition carries none":
       let r = runWithStep(restoreOpts)
-      discard c.execute(%*[["UPDATE steps SET shim_json = ? WHERE run_id = ?", shimLine(r, @["deps-7"]), r]])
+      discard shimPut(r, 0, 1, 9, "done", shimLine(r, @["deps-7"]), "channel", now())
       ends(r, "")
       check journalled(r) == "0\ndeps-7"
     test "the newer of the two states wins":
       let r = runWithStep(restoreOpts)
-      discard c.execute(%*[["UPDATE steps SET shim_json = ? WHERE run_id = ?", shimLine(r, @["old"], n = 5), r]])
+      discard shimPut(r, 0, 1, 5, "done", shimLine(r, @["old"], n = 5), "channel", now())
       ends(r, shimLine(r, @["new"], n = 9))
       check journalled(r) == "0\nnew"
     test "a step with the cache option, a save step and a plain step keep the result of the exit code only":
@@ -85,9 +85,9 @@ suite "STO-003 the outputs of a step in its answer":
     proc runWithStep(opts: string): string =
       let r = co.createRun("return 1", org, prof)
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'job-1', 'RUNNING', ?)", jobId, r, prof]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at, attempt, claimed_at) " &
-        "VALUES (?, ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), r, jobId, prof, opts, getTime().toUnix()]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'job-1', 'RUNNING', ?)", jobId, r, prof]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at, attempt, claimed_at) " &
+        "VALUES (?, 't1', ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), r, jobId, prof, opts, getTime().toUnix() * 1000]])
       r
     proc shimLine(run, outputs: string; exit = 0): string =
       $toJson(ShimState(run: run, seq: 0, attempt: 1, n: 9, event: seDone, phase: spDone, cmdStarted: true, cmdExit: some(exit), logs: lsDelivered, result: (if exit == 0: "success" else: "failed"),

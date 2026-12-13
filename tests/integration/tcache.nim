@@ -177,7 +177,7 @@ suite "DAT-004 the limits: the shard's, the organisation's, the groups'":
       let team = group(org, "team")
       let back = group(org, "team/backend")
       let other = group(org, "other")
-      discard c.execute(%*[["INSERT INTO group_settings (group_id, cache_quota_bytes, cache_retention_days) VALUES (?, 100, 0)", team]])
+      discard c.execute(%*[["UPDATE group_policy SET cache_quota_bytes = 100, cache_retention_days = 0 WHERE group_id = ?", team]])
       be.put(org, team, "t", 50, 400)
       be.put(org, back, "b", 40, 300)
       be.put(org, other, "o", 500, 900)

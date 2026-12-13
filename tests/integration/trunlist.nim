@@ -109,10 +109,10 @@ suite "UI the list of runs":
       let fresh = co.getRun(id)
       check fresh["state"].getStr == "QUEUED" and fresh["queue"]["reason"].getStr.len > 0 and not fresh.hasKey("pending")
       check c.listRuns(slugA, "", 200, "", @[], @[])["runs"].elems.filterIt(it["id"].getStr == id)[0]["state"].getStr == "QUEUED"
-      discard c.execute(%*[["UPDATE runs SET state = 'RUNNING', lease_attempt = 1 WHERE id = ?", id]])
+      discard c.execute(%*[["UPDATE runs SET state = 'RUNNING' WHERE id = ?", id], ["UPDATE run_live SET lease_attempt = 1 WHERE run_id = ?", id]])
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, 'j1', 'RUNNING', ?)", jobId, id, profA]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) VALUES (?, ?, ?, 1, 'sh', 'PENDING', ?, 'alpine', 'true', '', '1')", newId(), id, jobId, profA]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'j1', 'RUNNING', ?)", jobId, id, profA]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) VALUES (?, 't1', ?, ?, 1, 'sh', 'PENDING', ?, 'alpine', 'true', '', '1')", newId(), id, jobId, profA]])
       let waiting = co.getRun(id)
       check waiting["state"].getStr == "RUNNING" and waiting["pending"]["reason"].getStr == "no controller has taken it yet" and waiting["steps"][0]["pending_reason"].getStr.len > 0
       check c.listRuns(slugA, "", 200, "", @[], @[])["runs"].elems.filterIt(it["id"].getStr == id)[0]["pending"].getBool

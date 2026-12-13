@@ -41,7 +41,7 @@ func finalSteps(): string =
 type Candidate = tuple[run, tenant: string; ordinal, attempt: int; endedAt: int64]
 
 proc candidates(c: var RqClient): seq[Candidate] =
-  let v = c.query(%*[["SELECT s.run_id, r.tenant_id, s.ordinal, s.attempt, COALESCE(CAST(s.finished_at AS INTEGER), 0) FROM steps s JOIN runs r ON r.id = s.run_id " &
+  let v = c.query(%*[["SELECT s.run_id, r.tenant_id, s.ordinal, s.attempt, COALESCE(s.finished_at, 0) / 1000 FROM steps s JOIN runs r ON r.id = s.run_id " &
     "WHERE s.state IN (" & finalSteps() & ") AND " & heldRunSql("r.id", "r.tenant_id", "r.group_id") & " AND NOT EXISTS (SELECT 1 FROM held_logs l WHERE l.run_id = s.run_id AND " &
     "l.ordinal = s.ordinal AND l.attempt = s.attempt) ORDER BY s.finished_at LIMIT ?", perPass]])["results"][0]{"values"}
   if v != nil:
@@ -55,7 +55,7 @@ proc keepOne(c: var RqClient; be: ObjectBackend; read: LogReader; cd: Candidate;
   if not w.found:
     # no log stream: the step wrote no log (or it was never opened); nothing to keep, and the row says it was looked at
     discard c.execute(%*[["INSERT OR IGNORE INTO held_logs (run_id, ordinal, attempt, tenant_id, s3_key, size, line_count, complete, created_at) VALUES (?, ?, ?, ?, '', 0, 0, 1, ?)",
-      cd.run, cd.ordinal, cd.attempt, cd.tenant, now]])
+      cd.run, cd.ordinal, cd.attempt, cd.tenant, now * 1000]])
     return kDone
   if not w.complete and now - cd.endedAt < waitComplete: return kPending
   var first = 0
@@ -102,7 +102,7 @@ proc keepOne(c: var RqClient; be: ObjectBackend; read: LogReader; cd: Candidate;
       abortUpload()
       return kFailed
   discard c.execute(%*[["INSERT OR REPLACE INTO held_logs (run_id, ordinal, attempt, tenant_id, s3_key, size, line_count, complete, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    cd.run, cd.ordinal, cd.attempt, cd.tenant, key, size, lineCount, (if w.total < 0 or lineCount >= w.total: 1 else: 0), now]])
+    cd.run, cd.ordinal, cd.attempt, cd.tenant, key, size, lineCount, (if w.total < 0 or lineCount >= w.total: 1 else: 0), now * 1000]])
   kDone
 
 proc dropObject(be: ObjectBackend; key: string): bool =

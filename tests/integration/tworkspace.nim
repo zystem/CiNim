@@ -24,9 +24,9 @@ suite "STO-002 the volume of a job in the core":
     proc addStep(runId, opts: string; ordinal: int): string =
       ## a job and its step, as a host call leaves them; returns the id of the job
       let jobId = newId()
-      discard c.execute(%*[["INSERT INTO jobs (id, run_id, key, state, profile_id) VALUES (?, ?, ?, 'RUNNING', ?)", jobId, runId, "job-" & $ordinal, prof]])
-      discard c.execute(%*[["INSERT INTO steps (id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, queued_at) " &
-        "VALUES (?, ?, ?, ?, 'sh', 'PENDING', ?, 'alpine', 'true', ?, '1')", newId(), runId, jobId, ordinal, prof, opts]])
+      discard c.execute(%*[["INSERT INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, ?, 'RUNNING', ?)", jobId, runId, "job-" & $ordinal, prof]])
+      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at) " &
+        "VALUES (?, 't1', ?, ?, ?, 'sh', 'PENDING', ?, 'alpine', 'true', ?, '1')", newId(), runId, jobId, ordinal, prof, opts]])
       jobId
     proc poll(): PollResponse =
       inc polls

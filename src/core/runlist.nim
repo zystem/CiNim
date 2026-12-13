@@ -27,7 +27,7 @@ proc listRuns*(c: var RqClient; organization, state: string; limit: int; before:
   ## keep the runs of these organisations and of these groups and projects (with what is under them), for a caller who may see some and not others (D-84).
   let n = if limit < 1: defaultRunPage else: min(limit, maxRunPage)
   var stmt = newJArray()
-  stmt.add %("SELECT r.id, COALESCE(o.slug, ''), COALESCE(g.path, ''), r.state, r.created_at, r.updated_at, r.fail_code, r.fail_message, " &
+  stmt.add %("SELECT r.id, COALESCE(o.slug, ''), COALESCE(g.path, ''), r.state, CAST(r.created_at / 1000 AS TEXT), CAST(r.updated_at / 1000 AS TEXT), r.fail_code, r.fail_message, " &
     "r.source_repository, r.source_commit, COALESCE(r.trigger_id, ''), r.source_path, " &
     # D-94: a run that is RUNNING and has nothing running, only steps that wait for a place, is PENDING
     "(r.state = 'RUNNING' AND EXISTS (SELECT 1 FROM steps s WHERE s.run_id = r.id AND s.state = 'PENDING') AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.run_id = r.id AND s.state IN ('STARTING', 'RUNNING'))) " &

@@ -16,9 +16,9 @@ suite "RUN-008 the lease of a run":
     let defaultProfile = c.seedDefaultProfile("cinim-default-ns")
     let co = Core(rqliteUrl: url, profileId: defaultProfile, namespace: "cinim-default-ns")
     proc attemptOf(run: string): int =
-      c.query(%*[["SELECT lease_attempt FROM runs WHERE id = ?", run]])["results"][0]["values"][0][0].getInt
+      c.query(%*[["SELECT lease_attempt FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getInt
     proc untilOf(run: string): int64 =
-      c.query(%*[["SELECT lease_until FROM runs WHERE id = ?", run]])["results"][0]["values"][0][0].getBiggestInt
+      c.query(%*[["SELECT lease_until / 1000 FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getBiggestInt
     proc params(run, token: string): ExecutorResponse =
       handleCall(c, co, HostCall(run_id: run, lease_token: token, seq: 0, key: "params#0", kind: "params", payload: cast[seq[byte]]("{}")), master)
     proc jobSh(run, token: string; seq = 1'u64): ExecutorResponse =
@@ -31,8 +31,8 @@ suite "RUN-008 the lease of a run":
     proc answered(r: ExecutorResponse): bool = r.body.kind == ExecutorResponseBodyKind.result
     proc leasable(run: string): bool =
       ## what the core offers to a conductor: RUNNING, nobody holds it, and a step of it has ended since it was last leased or none is PENDING, STARTING or RUNNING
-      let v = c.query(%*[["SELECT 1 FROM runs WHERE id = ? AND state = 'RUNNING' AND (lease_until = 0 OR lease_until < ?) AND (dirty = 1 OR id NOT IN " &
-        "(SELECT run_id FROM steps WHERE state IN ('PENDING', 'STARTING', 'RUNNING')))", run, getTime().toUnix()]])["results"][0]{"values"}
+      let v = c.query(%*[["SELECT 1 FROM runs r JOIN run_live l ON l.run_id = r.id WHERE r.id = ? AND r.state = 'RUNNING' AND (l.lease_until = 0 OR l.lease_until < ?) AND (l.dirty = 1 OR r.id NOT IN " &
+        "(SELECT run_id FROM steps WHERE state IN ('PENDING', 'STARTING', 'RUNNING')))", run, getTime().toUnix() * 1000]])["results"][0]{"values"}
       v != nil and v.len > 0
 
     test "a run is leased to one executor; the second is told it is taken":
@@ -75,7 +75,7 @@ suite "RUN-008 the lease of a run":
     test "a lease that ran out is taken by another executor, and the first one is refused when it comes back":
       let r = co.createRun("return 1")
       let a = c.takeRunLease(master, r, "exec-a")
-      discard c.execute(%*[["UPDATE runs SET lease_until = ? WHERE id = ?", getTime().toUnix() - 5, r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = ? WHERE run_id = ?", (getTime().toUnix() - 5) * 1000, r]])
       check leasable(r)
       let b = c.takeRunLease(master, r, "exec-b")
       check b.startsWith("2.")
@@ -84,7 +84,7 @@ suite "RUN-008 the lease of a run":
     test "a lease that ran out and was not taken goes on for its holder, and is renewed":
       let r = co.createRun("return 1")
       let a = c.takeRunLease(master, r, "exec-a")
-      discard c.execute(%*[["UPDATE runs SET lease_until = ? WHERE id = ?", getTime().toUnix() - 5, r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = ? WHERE run_id = ?", (getTime().toUnix() - 5) * 1000, r]])
       check params(r, a).answered
       check untilOf(r) > getTime().toUnix() + 30
     test "the lease is written again only when half of it is gone":
@@ -93,7 +93,7 @@ suite "RUN-008 the lease of a run":
       let first = untilOf(r)
       discard params(r, a)
       check untilOf(r) == first                            # no write for a call right after the grant
-      discard c.execute(%*[["UPDATE runs SET lease_until = ? WHERE id = ?", getTime().toUnix() + 10, r]])
+      discard c.execute(%*[["UPDATE run_live SET lease_until = ? WHERE run_id = ?", (getTime().toUnix() + 10) * 1000, r]])
       discard params(r, a)
       check untilOf(r) > getTime().toUnix() + 50
     test "only the holder can end the run":

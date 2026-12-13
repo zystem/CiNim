@@ -41,7 +41,7 @@ suite "DAT-006 the sweep of the artifacts":
       let key = "t1/" & run & "/" & path
       let id = newId()
       discard c.execute(%*[["INSERT INTO artifacts (id, tenant_id, run_id, step_ordinal, path, s3_key, size, sha256, state, created_at, upload_id) VALUES (?, 't1', ?, 0, ?, ?, 1, 'x', ?, ?, ?)",
-        id, run, path, key, state, now - age, uploadId]])
+        id, run, path, key, state, (now - age) * 1000, uploadId]])
       if state == "stored": be.objects[key] = "data"
       if uploadId.len > 0: be.uploads[uploadId] = key
       id
@@ -152,7 +152,7 @@ suite "DAT-006 the quota of an organisation":
     let sfx = newId()[^6 .. ^1].toLowerAscii
     proc add(org, run, path: string; size: int64; state = "stored") =
       discard c.execute(%*[["INSERT INTO artifacts (id, tenant_id, run_id, step_ordinal, path, s3_key, size, sha256, state, created_at) VALUES (?, ?, ?, 0, ?, ?, ?, 'x', ?, ?)",
-        newId(), org, run, path, org & "/" & run & "/" & path, size, state, now]])
+        newId(), org, run, path, org & "/" & run & "/" & path, size, state, now * 1000]])
     test "the quota is the profile's setting of the organisation the run belongs to, 0 when there is none; the bytes are the organisation's, stored and under way, without the file a new one replaces":
       let org = c.addOrganization("qa" & sfx, "QA")
       let other = c.addOrganization("qb" & sfx, "QB")

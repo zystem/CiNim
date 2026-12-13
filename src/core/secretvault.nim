@@ -10,7 +10,7 @@
 ## in memory (tests/support/testkek.nim).
 import std/[strutils, json, atomics, locks, tables]
 import std/times
-import ../common/[rqlite, sodiumaead]
+import ../common/[rqlite, sodiumaead, clock]
 import kekprovider, dekcache, stepsecrets
 export kekprovider
 
@@ -196,7 +196,7 @@ proc dekFor(c: var RqClient; kek: KekProvider; tenant: string; create: bool): tu
     let w = kek.wrap(dek, dekAad(tenant))
     told(w.ok or not w.retry)
     if not w.ok: return (false, w.retry, @[], "the key of the secrets cannot wrap: " & w.error)
-    discard c.execute(%*[["INSERT OR IGNORE INTO org_keys (tenant_id, wrapped, created_at) VALUES (?, ?, ?)", tenant, w.wrapped, getTime().toUnix()]])
+    discard c.execute(%*[["INSERT OR IGNORE INTO org_keys (tenant_id, wrapped, created_at) VALUES (?, ?, ?)", tenant, w.wrapped, nowMs()]])
     # another writer may have been first: read what is stored, that is the key
     wrapped = c.query(%*[["SELECT wrapped FROM org_keys WHERE tenant_id = ?", tenant]])["results"][0]{"values"}[0][0].getStr
   let u = kek.unwrap(wrapped, dekAad(tenant))
@@ -209,13 +209,13 @@ proc putSecret*(c: var RqClient; kek: KekProvider; tenant, name, value: string; 
   ## a new value is a new version of the secret; `groupId` is the group that holds it ("" for the organisation)
   let d = dekFor(c, kek, tenant, create = true)
   if not d.ok: return (false, d.retry, 0, d.error)
-  let cur = c.query(%*[["SELECT version FROM step_secrets WHERE tenant_id = ? AND group_id = ? AND name = ?", tenant, groupId, name]])
+  let cur = c.query(%*[["SELECT version FROM secrets WHERE tenant_id = ? AND group_id = ? AND name = ?", tenant, groupId, name]])
   let cv = cur["results"][0]{"values"}
   let version = (if cv != nil and cv.len > 0: cv[0][0].getInt else: 0) + 1
   let sealed = seal(d.dek, value, valueAad(tenant, name, version, groupId))
-  discard c.execute(%*[["INSERT INTO step_secrets (tenant_id, group_id, name, version, updated_at, value_enc, protected) VALUES (?, ?, ?, ?, ?, ?, ?) " &
+  discard c.execute(%*[["INSERT INTO secrets (tenant_id, group_id, name, version, updated_at, value_enc, protected) VALUES (?, ?, ?, ?, ?, ?, ?) " &
                         "ON CONFLICT(tenant_id, group_id, name) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at, value_enc = excluded.value_enc, protected = excluded.protected",
-                        tenant, groupId, name, version, now, sealed, (if protected: 1 else: 0)]])
+                        tenant, groupId, name, version, now * 1000, sealed, (if protected: 1 else: 0)]])
   (true, false, version, "")
 
 proc getSecrets*(c: var RqClient; kek: KekProvider; tenant: string; names: seq[string]; groupId = ""; trusted = false): tuple[ok, retry: bool, values: seq[(string, string)], error: string] =
@@ -229,7 +229,7 @@ proc getSecrets*(c: var RqClient; kek: KekProvider; tenant: string; names: seq[s
     if n notin seen: reset(result); return (false, false, @[], "there is no secret " & n & " for this project")
     if seen[n].protected and not trusted: reset(result); return (false, false, @[], "the secret " & n & " is protected: it goes to runs on a protected ref of the project only")
     let holder = seen[n].groupId
-    let r = c.query(%*[["SELECT version, value_enc FROM step_secrets WHERE tenant_id = ? AND group_id = ? AND name = ?", tenant, holder, n]])
+    let r = c.query(%*[["SELECT version, value_enc FROM secrets WHERE tenant_id = ? AND group_id = ? AND name = ?", tenant, holder, n]])
     let v = r["results"][0]{"values"}
     if v == nil or v.len == 0 or v[0][1].getStr.len == 0: reset(result); return (false, false, @[], "the organisation has no secret " & n)
     let u = unseal(d.dek, v[0][1].getStr, valueAad(tenant, n, v[0][0].getInt, holder))

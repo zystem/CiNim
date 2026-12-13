@@ -1,6 +1,6 @@
 # Sending the audit log to other systems (D-97)
 
-The audit log of the shard (`audit_log`, kept 90 days; who did what to whom and how it ended) can go to the systems that watch it. Three ways, all driven by the **cursor** of each sink: the core
+The audit log of the shard (`audit_events`, a chain of hashes, kept 90 days; who did what to whom and how it ended) can go to the systems that watch it. Three ways, all driven by the **cursor** of each sink: the core
 sends what is newer than the last event the receiver took, so an event is delivered at least once and in order.
 
 | Way | How |
