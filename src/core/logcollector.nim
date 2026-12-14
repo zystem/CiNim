@@ -13,7 +13,7 @@
 ##
 ## A late batch from an earlier attempt is accepted and stored under that attempt's own label (never mixed into the retry).
 ##
-## StepReport lives here too: it closes the `log_streams` row with the line count this module saw. It is informational -
+## StepReport lives here too: it closes the line count of the attempt in `step_attempts` with the line count this module saw. It is informational -
 ## it does not touch `steps.state` (job-controller's Pod polling stays the source of truth for step completion).
 ##
 ## SEC-010 (job_token) is deferred: accepted but not checked.
@@ -36,11 +36,11 @@ type
   StreamKey = tuple[runId: string; seq, attempt: uint32]
   StreamState = object
     forwarded: uint64      ## highest block sequence already given to vlagent: a resend after a lost ack is not forwarded twice
-    lines: uint64          ## highest `first_ln + lines` seen: idempotent under retries, becomes log_streams.line_count
-    jobId, stepId: string  ## resolved once from (run_id, seq) via `steps`, cached for log_streams writes
+    lines: uint64          ## highest `first_ln + lines` seen: idempotent under retries, becomes step_attempts.line_count
+    jobId, stepId: string  ## resolved once from (run_id, seq) via `steps`, cached for the writes to `step_attempts`
     stale: bool            ## the step has moved on to a later attempt: this stream is a ghost (see freshness)
     checkedAt: float       ## when `stale` was last verified against `steps.attempt`
-    queued, opened: bool   ## D-75: the row of log_streams is written apart from the log (`serveBookkeeping`); opened = it was written
+    queued, opened: bool   ## D-75: the row of `step_attempts` is written apart from the log (`serveBookkeeping`); opened = it was written
 
   Collector* = object
     rqliteUrl*: string
@@ -52,7 +52,7 @@ type
 var
   streamsLock: Lock
   streams {.guard: streamsLock.}: Table[StreamKey, StreamState]
-  bookQueue {.guard: streamsLock.}: seq[StreamKey]      ## the streams whose row of log_streams is yet to be written
+  bookQueue {.guard: streamsLock.}: seq[StreamKey]      ## the streams whose row of `step_attempts` is yet to be written
 initLock(streamsLock)
 
 func verifyChunk*(chunk: LogChunk): bool =
@@ -82,7 +82,7 @@ proc resolveStep(c: var RqClient; runId: string; seq: uint32): tuple[jobId, step
 
 func podName(runId: string; seq, attempt: uint32): string =
   ## Must match src/jobcontroller/main.nim's podName() and the shim's - the VictoriaLogs `job` label
-  ## (log_streams.index_name), so a reader can reconstruct the query from that row alone.
+  ## (`step_attempts.log_index`), so a reader can reconstruct the query from that row alone.
   runId.replace("_", "-") & "-" & $seq & "-" & $attempt
 
 proc ack(step: StepRef; acked: uint64; code = ""): LogAck =
@@ -130,7 +130,7 @@ proc applyStatus(c: var RqClient; step: StepRef; status: ShimStatus) =
     if ms.len > 0: stepmetrics.update(step.run_id & "/" & $step.seq & "/" & $step.attempt, ms)
 
 proc noteStream(key: StreamKey) =
-  ## The stream of the log in memory, at the first batch, and a note for `serveBookkeeping` to write its row of log_streams: no call to the database on the path of the log (D-75).
+  ## The stream of the log in memory, at the first batch, and a note for `serveBookkeeping` to write its row of `step_attempts`: no call to the database on the path of the log (D-75).
   {.cast(gcsafe).}:
     withLock streamsLock:
       if key notin streams: streams[key] = StreamState()
@@ -359,7 +359,7 @@ proc serveStatus*(rqliteUrl, certs: string; port: int) {.thread.} =
     srv.stop()
 
 proc serveBookkeeping*(rqliteUrl: string) {.thread.} =
-  ## D-75: writes the row of log_streams of each stream the log has opened (the first batch only notes it), apart from the log. A database that does not answer is tried again a second later;
+  ## D-75: writes the row of `step_attempts` of each stream the log has opened (the first batch only notes it), apart from the log. A database that does not answer is tried again a second later;
   ## the final report of the step writes the row itself if this has not (`handleStepReport`).
   defer: GC_fullCollect()
   {.cast(gcsafe).}:
@@ -380,7 +380,7 @@ proc serveBookkeeping*(rqliteUrl: string) {.thread.} =
       withLock streamsLock: live = key in streams and not streams[key].opened
       if not live: continue
       try:
-        discard freshness(c, key, open = true)     # resolves the step and writes the row of log_streams (unless this is a ghost)
+        discard freshness(c, key, open = true)     # resolves the step and writes the row of `step_attempts` (unless this is a ghost)
         withLock streamsLock:
           if key in streams: streams[key].opened = true
       except CatchableError as e:

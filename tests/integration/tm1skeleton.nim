@@ -370,20 +370,17 @@ suite "walking skeleton end to end":
       check row[0].getStr == "OK"
       check row[1].getInt == 0
 
-      # D-29: the Pod log, the channel and rqlite tell the same story. The Pod log has every transition; what core stored in
-      # steps.shim_* (from either route) must be that story's last line, and the step state its mapping.
+      # D-29: the Pod log and rqlite tell the same story. The Pod log has every transition; the core writes to `step_attempts` only the last event and the phase of the shim (its whole state is in
+      # the memory of the core since schema v1, core/shimmem.nim, and is not asked here), and the state of the step is the mapping of that phase.
       let events = podOut.splitLines.filterIt(it.startsWith("CICD-SHIM ")).mapIt(parseJson(it["CICD-SHIM ".len .. ^1]))
       check events.mapIt(it["ev"].getStr) == @["started", "command_started", "command_exited", "logs_delivering", "logs_delivered", "done"]
       check events.mapIt(it["n"].getInt) == @[1, 2, 3, 4, 5, 6]
       var cc = newRq(rqliteUrl)
-      let sr = cc.query(%*[["SELECT shim_n, shim_phase, shim_json, shim_source, state FROM steps WHERE run_id = ? AND ordinal = 0", runId]])
+      let sr = cc.query(%*[["SELECT a.shim_last_event, a.shim_last_phase, a.exit_code, s.state FROM step_attempts a JOIN steps s ON s.run_id = a.run_id AND s.ordinal = a.ordinal WHERE a.run_id = ? AND a.ordinal = 0 ORDER BY a.attempt DESC LIMIT 1", runId]])
       let srow = sr["results"][0]{"values"}[0]
-      check srow[0].getInt == 6                            # the same event number as the last Pod-log line
-      check srow[1].getStr == "done" and srow[4].getStr == "OK"
-      check srow[3].getStr in ["channel", "pod_log"]
-      let stored = parseJson(srow[2].getStr)
-      check stored["ev"].getStr == "done" and stored["reason"].getStr == "ok" and stored["exit"].getInt == 0
-      check stored["cmd"]["exit"].getInt == events[^1]["cmd"]["exit"].getInt
+      check srow[0].getStr == events[^1]["ev"].getStr      # the same event as the last Pod-log line
+      check srow[1].getStr == "done" and srow[3].getStr == "OK"
+      check srow[2].getInt == events[^1]["cmd"]["exit"].getInt
 
     if remoteCore:
       test "RUN-007/DAT-001: the step Pod's own shim streamed its stdout to the remote core (read back via the API)":
@@ -757,9 +754,7 @@ suite "walking skeleton end to end":
             if markers > 0: break
             sleep 1000
           check markers == 1                                          # exactly one marker line, where the log was cut
-          var c = newRq(rqliteUrl)
-          let r = c.query(%*[["SELECT shim_json FROM steps WHERE run_id = ? AND ordinal = 0", runId]])
-          check parseJson(r["results"][0]{"values"}[0][0].getStr){"trunc"}.getBool
+          # the shim's `trunc` flag was read from steps.shim_json; the state of the shim is in the memory of the core now (core/shimmem.nim), so the one marker line above is what is checked
         finally:
           check putProfile(%*{"log_max_bytes": 1073741824}){"log_max_bytes"}.getInt == 1073741824
 

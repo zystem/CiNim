@@ -18,7 +18,7 @@ const limits: array[Beat, float] = [
   900.0,   # reconciler: a pass is the Kubernetes API for every organisation
   120.0,   # log gate: a poll of the log store
   120.0,   # status: the state of the shims (D-75), a round waits for a message and may take a few database calls
-  120.0]   # log bookkeeping (D-75): the rows of log_streams, written apart from the log
+  120.0]   # log bookkeeping (D-75): the `log_index` and `line_count` of `step_attempts`, written apart from the log
 
 var seen: array[Beat, Atomic[int64]]       ## milliseconds since the epoch of the last round of each thread; 0: not started
 

@@ -2,7 +2,7 @@
 ## follows runs without asking for them again and again, and, in time, for the status of a build in a pull request (core/prstatus.nim, D-96, is the same thing made for the hosts of repositories).
 ##
 ## The core sends, in the shape of prstatus.nim, not a module of its own: a beat of the loop of the triggers looks at the runs of the webhooks and writes down, once, each event that has happened (a row of
-## `webhook_deliveries`, which `(webhook, run, event, key)` makes unique, so that looking again writes nothing new), and sends the rows that are due. A refusal is tried again after a longer pause each time
+## `outbox` with the topic `webhook`, which `(topic, key)` makes unique, so that looking again writes nothing new), and sends the rows that are due. A refusal is tried again after a longer pause each time
 ## (`backoffSeconds`), at most `maxAttempts` times; a receiver that does not answer never holds a run, and a run does not wait for a delivery. The addresses are the ones the shard allows
 ## (`CINIM_WEBHOOK_HOSTS`: the core must not be made to call what is inside the cluster by whoever sets a webhook); a shard that lists none sends nothing. A webhook may name a secret of the organisation
 ## (the name only): the body is then signed with the value, `X-CiNim-Signature: sha256=<HMAC-SHA256 of the body>`, as GitHub signs its own.

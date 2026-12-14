@@ -1,5 +1,5 @@
 ## The wrong passwords of the last minutes, in the memory of the core (docs/database.md, 5.2 and 5.8; decided by the owner, 2026-12-12). The limit on logins counted them from the rows
-## of the audit (`audit_log`); with a chain of hashes that records every event of the audit, a failed login must not pass through the lock of the chain just to be counted, so the counters
+## of the audit (`audit_log`, now `audit_events`); with a chain of hashes that records every event of the audit, a failed login must not pass through the lock of the chain just to be counted, so the counters
 ## moved here. The core is one replica, and a restart resets them, as it resets the tickets of the second step. The event "login refused" is still written to the audit, as an event.
 ##
 ## Fixed size, like the other state of the logins (`loginmem.nim`): no string crosses a thread. A name or an address that does not fit is cut to the size: a longer name is not a name that
