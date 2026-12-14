@@ -3,6 +3,7 @@
 ## completes the upload only when the module received what the shim reported. No TLS (the bytes are trusted by their digests, not by the wire); a plain `std/httpclient`, which keeps the
 ## connection between requests. Pure: no gRPC, so it is tested against the real module (tests/integration/tshimdirect.nim).
 import std/[httpclient, strutils, json, times, os]
+import ../common/httpnodelay
 
 type
   DirectReply* = object
@@ -39,6 +40,7 @@ proc request(d: DirectClient; meth: HttpMethod; path, grant: string; headers: op
       var h = newHttpHeaders({"Authorization": "Bearer " & grant})
       for (k, v) in headers: h[k] = v
       let r = d.http.request(d.base & path, httpMethod = meth, body = body, headers = h)
+      d.http.noDelay()                      # the connection is kept: see httpnodelay
       let code = r.code.int
       if code in 200 .. 299: return DirectReply(ok: true, code: code, etag: (try: parseJson(r.body){"etag"}.getStr except CatchableError: ""), data: r.body)
       let why = errorText(r.body)

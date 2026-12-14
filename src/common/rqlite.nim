@@ -12,7 +12,7 @@
 
 import std/[httpclient, json, strutils, os, monotimes, times, atomics]
 when defined(posix): import std/posix
-import httpguard
+import httpguard, httpnodelay
 
 type
   RqOutcome* = enum
@@ -109,6 +109,7 @@ proc postOnce(c: var RqClient; path: string; body: JsonNode): JsonNode =
       let t = newException(RqTransportError, e.msg)
       t.outcome = outcomeOfException(e)
       raise t
+  c.http.noDelay()
   if not r.code.is2xx:
     let e = newException(RqError, "HTTP " & $r.code & ": " & r.body[0 ..< min(200, r.body.len)])
     e.outcome = outcomeOfAnswer(int(r.code.int), r.body)

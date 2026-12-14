@@ -79,6 +79,8 @@ proc handle(client: AsyncSocket) {.async.} =
     closeQuietly(client)                  # no node is ready: refused at once, the caller sees a failed call
     return
   let up = newAsyncSocket(buffered = false)
+  # no Nagle on either leg: a client that sends the head of a request and then its body (std/httpclient does) would wait, with the proxy in between, for the delayed ACK of the head, 40 ms for
+  # every request (measured 2026-12-14: a write took 42 ms through the proxy and 1.4 ms to the node itself)
   var connected = false
   try:
     await up.connect("127.0.0.1", Port(nodes[k].port))
@@ -89,6 +91,11 @@ proc handle(client: AsyncSocket) {.async.} =
     closeQuietly(up)
     closeQuietly(client)
     return
+  try:
+    up.setSockOpt(OptNoDelay, true, level = cint(IPPROTO_TCP))
+    client.setSockOpt(OptNoDelay, true, level = cint(IPPROTO_TCP))
+  except OSError:
+    discard                               # a connection that is already gone: the relay below ends it
   asyncCheck relay(client, up)
   asyncCheck relay(up, client)
 
