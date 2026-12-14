@@ -34,7 +34,7 @@ suite "NFR-010 schema v1: the rules of docs/database.md, section 4":
 
   test "NFR-010 the step is number 1 and its checksum does not change after it was released":
     check v1.version == 1
-    check v1.checksum == "04c05feb7e9bacb4e7cf89a7b2a5cdeb47795f02579802c863fbe8e6b8eaf5b7"
+    check v1.checksum == "a35e57d22a997c1b1d8fec8848a164ce1da794ca7e9f219f37a24c37db3adc2e"
 
   test "NFR-010 the statements are safe to run again: a second run changes nothing":
     let before = db.getAllRows(sql"SELECT type, name, sql FROM sqlite_schema ORDER BY name")
@@ -92,6 +92,15 @@ suite "NFR-010 schema v1: the rules of docs/database.md, section 4":
     db.exec(sql"INSERT INTO variables (tenant_id, scope_kind, scope_id, name, value, updated_at) VALUES ('', 'shard', '', 'A', '1', 1)")
     expect DbError: db.exec(sql"INSERT INTO variables (tenant_id, scope_kind, scope_id, name, value, updated_at) VALUES ('', 'shard', '', 'A', '2', 2)")
     expect DbError: db.exec(sql"INSERT INTO variables (tenant_id, scope_kind, scope_id, name, value, updated_at) VALUES ('t', 'team', 'x', 'A', '2', 2)")
+
+  test "NFR-010 a run that was archived does not run again: the database refuses it (docs/database.md, 5.5)":
+    db.exec(sql"INSERT INTO runs (id, tenant_id, state, created_at, updated_at, finished_at, version, archived_at) VALUES ('ra', 't', 'FAILED', 1, 1, 5, 2, 0)")
+    db.exec(sql"INSERT INTO runs (id, tenant_id, state, created_at, updated_at, finished_at, version, archived_at) VALUES ('rb', 't', 'FAILED', 1, 1, 5, 2, 9)")
+    # a run that was not archived may run again, and an archived one may change what does not reopen it
+    db.exec(sql"UPDATE runs SET state = 'RUNNING', finished_at = 0 WHERE id = 'ra'")
+    db.exec(sql"UPDATE runs SET steps_total = 3 WHERE id = 'rb'")
+    expect DbError: db.exec(sql"UPDATE runs SET state = 'RUNNING', finished_at = 0 WHERE id = 'rb'")
+    check db.getValue(sql"SELECT state FROM runs WHERE id = 'rb'") == "FAILED"
 
   test "NFR-010 the tables that section 5.9 deletes are not there":
     for gone in ["leases", "job_controllers", "log_streams", "group_settings", "shard_variables", "org_variables", "group_variables", "step_secrets", "audit_log",

@@ -86,7 +86,8 @@ suite "D-84 what a request needs":
                    ("PUT", "/api/v1/organizations/o/storage"), ("GET", "/api/v1/stores"), ("GET", "/api/v1/users"), ("PUT", "/api/v1/roles/r"), ("GET", "/api/v1/tokens"), ("GET", "/api/v1/audit"), ("PUT", "/api/v1/audit/sinks/s"), ("GET", "/api/v1/organizations/o/oidc/providers"), ("PUT", "/api/v1/organizations/o/oidc/providers/p"), ("POST", "/api/v1/organizations/o/oidc/mappings"),
                    ("GET", "/api/v1/organizations/o/ldap"), ("POST", "/api/v1/organizations/o/ldap/mappings"), ("PUT", "/api/v1/organizations/o/ldap/servers/s"),
                    ("GET", "/api/v1/organizations/o/registries"), ("PUT", "/api/v1/organizations/o/registries/r"),
-                   ("GET", "/api/v1/organizations/o/deploy-profiles"), ("PUT", "/api/v1/organizations/o/deploy-profiles/p")]:
+                   ("GET", "/api/v1/organizations/o/deploy-profiles"), ("PUT", "/api/v1/organizations/o/deploy-profiles/p"),
+                   ("GET", "/api/v1/organizations/o/retention"), ("PUT", "/api/v1/organizations/o/retention")]:
       used.incl needOf(m, p).permission
     for p in catalogue: check p.name in used or p.name in checkedByHandlers
 
@@ -296,3 +297,13 @@ suite "D-97 D-98 D-99 D-100 D-102 the routes of this day":
     check needOf("PUT", "/api/v1/organizations/acme/oidc/providers/p") == Need(permission: "oidc.write", scope: nsShard, org: "acme") and needOf("GET", "/api/v1/organizations/acme/oidc/providers").permission == "oidc.read"
     check needOf("POST", "/api/v1/organizations/acme/oidc/mappings") == Need(permission: "oidc.map", scope: nsOrg, org: "acme") and needOf("DELETE", "/api/v1/organizations/acme/oidc/mappings/m").permission == "oidc.map"
     check not grantsOfRoles(["rw"]).allows(needOf("PUT", "/api/v1/audit/sinks/x")) and not grantsOfRoles(["rw"]).allows(needOf("PUT", "/api/v1/organizations/acme/oidc/providers/p"))
+
+suite "docs/database.md 5.5 the terms of keeping the runs of an organisation":
+  test "NFR-010 reading is for every role that reads, changing is the organisation's administrators' alone (it deletes for good); both are of the organisation":
+    for (m, p, want) in [("GET", "/api/v1/organizations/acme/retention", "retention.read"), ("PUT", "/api/v1/organizations/acme/retention", "retention.write")]:
+      let n = needOf(m, p)
+      check n.permission == want and n.scope == nsOrg and n.org == "acme"
+    check levelOf("retention.read") == lvOrg and levelOf("retention.write") == lvOrg
+    for r in ["ro", "dev", "rw", "admin"]: check "retention.read" in builtinPermissions(r)
+    for r in ["ro", "dev", "rw"]: check "retention.write" notin builtinPermissions(r)
+    check "retention.write" in builtinPermissions("admin")

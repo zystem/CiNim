@@ -6,7 +6,7 @@
 import std/[times, os, strutils, posix, atomics, uri]
 import common/[rqlite, ctrlauth]
 import health
-import ldapauth, apiauth, artifactsweep, cachestore, objectstore, schema, scheduler, triggers, artifactingest, api, logcollector, logcircuit, loggate, routerclient, orgrules, streamhub, vaultsetup, secretvault, kekprovider, certwatch
+import ldapauth, apiauth, archive, artifactsweep, cachestore, objectstore, schema, scheduler, triggers, artifactingest, api, logcollector, logcircuit, loggate, routerclient, orgrules, streamhub, vaultsetup, secretvault, kekprovider, certwatch
 
 if paramCount() >= 1 and paramStr(1) == "admin-password-reset":
   # `kubectl -n <ns> exec deploy/cinim-core -- /core admin-password-reset`: a new password and a new token for the user `admin` (IAM-001, D-50), written as the line
@@ -112,6 +112,7 @@ proc runLogBookkeeping(rqliteUrl: string) {.thread.} =
 
 const
   artifactSweepSeconds = 600.0       ## how often the artifacts are looked at (DAT-006)
+  historySweepSeconds = 300.0        ## how often finished runs are exported and the terms of keeping are applied (docs/database.md, 5.5)
 
 proc runWatchdog(a: tuple[rqliteUrl, profileId, certs: string, startedAt: int64]) {.thread.} =
   ## every few seconds: steps whose Pod never came up or whose shim went quiet (liveness_timeout, D-29)
@@ -119,6 +120,8 @@ proc runWatchdog(a: tuple[rqliteUrl, profileId, certs: string, startedAt: int64]
   {.cast(gcsafe).}:
     var c = newRq(a.rqliteUrl)
     var lastSweep = 0.0
+    var lastHistory = 0.0
+    var archiveState = newArchiveState()
     var certs: CertWatch
     let certEvery = reloadSecondsFromEnv()
     while not stopServers.load:
@@ -138,6 +141,13 @@ proc runWatchdog(a: tuple[rqliteUrl, profileId, certs: string, startedAt: int64]
             let cr = c.sweepCaches(ss, getTime().toUnix(), cacheRetentionFromEnv())      # DAT-004: caches not used for the retention, and abandoned uploads
             if cr.expired + cr.abandoned + cr.failed > 0:
               echo "core: caches swept: ", cr.expired, " not used for long, ", cr.abandoned, " abandoned uploads, ", cr.failed, " left for the next pass"
+        if epochTime() - lastHistory >= historySweepSeconds:
+          # docs/database.md, 5.5: runs that ended a term ago go to the store of the history and lose their rows; runs past their retention are deleted (core/archive.nim)
+          lastHistory = epochTime()
+          let hr = c.historyPass(newStoreSet(), archiveState, getTime().toUnix(), shardTerms(), storesReady())
+          if hr.exported + hr.broken + hr.failed + hr.runsDeleted + hr.rowsDeleted + hr.bundlesDeleted > 0:
+            echo "core: history: ", hr.exported, " runs exported, ", hr.broken, " not exported (their journal does not check), ", hr.failed, " left for the next pass, ", hr.rowsDeleted, " rows and ",
+                 hr.runsDeleted, " runs deleted (", hr.archivesDeleted, " archives), ", hr.bundlesDeleted, " bundles"
       except Exception as e: stderr.writeLine "core: watchdog: " & $e.name & ": " & e.msg & "\n" & e.getStackTrace()
       for _ in 0 ..< 50:
         if stopServers.load: break
