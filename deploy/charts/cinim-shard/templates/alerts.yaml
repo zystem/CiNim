@@ -1,0 +1,80 @@
+{{- if and .Values.metrics.enabled .Values.metrics.alerts.enabled }}
+# The alerts of what the core's /metrics says (docs/metrics.md): the database (docs/database.md, section 9) and the archive of runs (docs/archive.md). A PrometheusRule or a VMRule, by
+# `metrics.monitor.operator`; the CRDs must exist, so it is off by default. The thresholds are a start: what a quiet shard does is measured at stage 7 of docs/database.md.
+apiVersion: {{ include "cinim-shard.monitorApi" . }}
+kind: {{ if eq .Values.metrics.monitor.operator "victoriametrics" }}VMRule{{ else }}PrometheusRule{{ end }}
+metadata:
+  name: cinim-alerts
+  namespace: {{ include "cinim-shard.ns" . }}
+  labels:
+    app.kubernetes.io/name: cinim-core
+    {{- include "cinim-shard.labels" . | nindent 4 }}
+    {{- with .Values.metrics.alerts.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: cinim-rqlite
+      rules:
+        - alert: CinimRqliteNoLeader
+          expr: cinim_rqlite_nodes > 0 and cinim_rqlite_has_leader == 0
+          for: 1m
+          labels: {severity: critical}
+          annotations: {summary: "rqlite of the shard has no leader: nothing can be written (the election takes seconds; more than a minute is a lost quorum)"}
+        - alert: CinimRqliteCannotBeAsked
+          expr: cinim_rqlite_nodes == 0
+          for: 2m
+          labels: {severity: critical}
+          annotations: {summary: "the core cannot list the nodes of rqlite (no answer at the Service)"}
+        - alert: CinimRqliteNodeDown
+          expr: cinim_rqlite_node_up == 0
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "a node of rqlite does not answer the core (with one node less the cluster has no room for another failure)"}
+        - alert: CinimRqliteNodesNotReachable
+          expr: cinim_rqlite_nodes_reachable < cinim_rqlite_nodes
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "rqlite says some of its nodes cannot reach each other"}
+        - alert: CinimRqliteApplyLag
+          expr: cinim_rqlite_raft_apply_lag > 1000
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "a node of rqlite is more than 1000 entries behind in applying its Raft log"}
+        - alert: CinimRqliteElections
+          expr: increase(cinim_rqlite_leader_changes_total[15m]) > 4
+          labels: {severity: warning}
+          annotations: {summary: "the leader of rqlite changed more than four times in 15 minutes on a node (a node that restarts, a slow disk, or the network)"}
+        - alert: CinimRqliteLeaderNotFound
+          expr: increase(cinim_rqlite_leader_not_found_total[5m]) > 0
+          labels: {severity: warning}
+          annotations: {summary: "rqlite refused requests because it knew no leader (an election is the usual cause; if it repeats, look at the nodes)"}
+        - alert: CinimRqliteBackupFailing
+          expr: increase(cinim_rqlite_backup_uploads_failed_total[15m]) > 0
+          labels: {severity: critical}
+          annotations: {summary: "rqlite could not upload its backup: the database has no recent copy (docs/database.md, section 9)"}
+        - alert: CinimRqliteSnapshotSlow
+          expr: cinim_rqlite_last_snapshot_create_ms > 5000
+          labels: {severity: warning}
+          annotations: {summary: "a snapshot of rqlite took more than 5 seconds to create, and writes wait while it is made"}
+        - alert: CinimRqliteFileMostlyFree
+          expr: cinim_rqlite_db_size_bytes > 1e9 and cinim_rqlite_db_freelist_pages / cinim_rqlite_db_pages > 0.5
+          for: 1h
+          labels: {severity: info}
+          annotations: {summary: "more than half of the SQLite file of rqlite is free pages: the automatic VACUUM (-auto-vacuum-int) is not running, or has not had its turn"}
+        - alert: CinimRqliteAutoVacuumFailing
+          expr: increase(cinim_rqlite_auto_vacuums_failed_total[1d]) > 0
+          labels: {severity: warning}
+          annotations: {summary: "an automatic VACUUM of rqlite failed"}
+    - name: cinim-archive
+      rules:
+        - alert: CinimArchiveOverdue
+          expr: cinim_archive_overdue_runs > 0
+          for: 1h
+          labels: {severity: warning}
+          annotations: {summary: "finished runs were not written to the store of the history a day after their term (docs/archive.md, \"What to do\")"}
+        - alert: CinimArchiveChainBroken
+          expr: increase(cinim_archive_chain_broken_total[1h]) > 0
+          labels: {severity: critical}
+          annotations: {summary: "a run was not exported because the chain of its journal does not check: its rows are evidence, do not delete them by hand"}
+{{- end }}

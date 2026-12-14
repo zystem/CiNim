@@ -75,13 +75,13 @@ The store of an organisation for the history is the one it chose for the purpose
 ## What to do
 
 * **`cinim_archive_overdue_runs` is above 0 for an hour.** Look at the log of the core for `core: history:` lines. If the store is the reason: `GET /api/v1/stores`, then the store itself (blobgate's `:check` of the store). If the log says runs were "not exported (their journal does not check)", `cinim_archive_chain_broken_total` rises: the rows of those runs are the evidence; do not delete them by hand.
-* **The database is big.** The rows of runs older than `archive_after_days` should be gone: check `cinim_archive_overdue_runs`. The file of rqlite does not shrink after deletion: SQLite reuses the free pages for new rows, so the file stops growing when the load is steady, but it does not give the space back. `VACUUM` does (`rqlited -auto-vacuum-int` exists in 10.9.1 and is off by default; checked 2026-12-14: `VACUUM` is accepted through `/db/execute`, and `PRAGMA auto_vacuum` cannot be changed that way). A `VACUUM` blocks writes while it runs (seconds on tens of MB, the specification measured 1.1 to 2.6 s on 20 MB), so it is a decision of the operation stage, not made here.
+* **The database is big.** The rows of runs older than `archive_after_days` should be gone: check `cinim_archive_overdue_runs`. The file of rqlite does not shrink after a deletion by itself: SQLite reuses the free pages for new rows, so the file stops growing when the load is steady. The chart runs an automatic `VACUUM` once a day (`rqlite.extraArgs`: `-auto-vacuum-int=24h`), which gives the space back (a database of 308 MB with 90 % deleted went to 31 MB in 0.09 s on a scratch node, with the worst write at 0.77 s; `docs/database.md` section 9). `cinim_rqlite_db_freelist_pages` and `cinim_rqlite_auto_vacuums_total` show it; a `VACUUM` blocks writes while it runs, so on a big database look at the time it took before shortening the interval.
 * **A retry of an old run says `run_archived`.** Start a new run. A new run that refers to the old one is not built.
 
 ## What is not built
 
 * The UI shows what the API answers; there is no page for the terms and no button to confirm a shorter term.
-* A `VACUUM` of the database, and an alert rule in the chart (the metric is there; the rule is yours).
+* The alert rules are in the chart but off (`metrics.alerts.enabled`; the CRDs of your monitoring operator must exist).
 * A retry of an archived run as a new run that refers to the old one.
 * The archive of the audit, of the outbox and of the log (they have their own terms).
 * The objects are not signed and not encrypted by the core: the store's own settings apply.

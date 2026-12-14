@@ -81,14 +81,18 @@ storage:
 
 # false turns /metrics of the core off (CINIM_METRICS). monitor.enabled creates the scrape object of the monitoring operator for the core
 # (ServiceMonitor or VMServiceScrape, it has a Service). operator is `prometheus` (the Prometheus operator CRDs) or `victoriametrics`
-# (the VictoriaMetrics operator's own objects); the CRDs must exist, so it is off by default. rqlite has no Prometheus endpoint (9.1.3:
-# only /status and the expvar of /debug/vars), so nothing is made for it. The log circuit has its own switches below.
+# (the VictoriaMetrics operator's own objects); the CRDs must exist, so it is off by default. rqlite has no Prometheus endpoint (9.1.3 and 10.9.1:
+# only /status, /nodes and the expvar of /debug/vars), so the core reads the nodes and writes `cinim_rqlite_*` itself (docs/metrics.md). The log circuit has its own switches below.
 metrics:
   enabled: true
   monitor:
     enabled: false
     operator: prometheus
     interval: 30s
+    labels: {}
+  # The alert rules (templates/alerts.yaml: a PrometheusRule or a VMRule by `monitor.operator`, the CRDs must exist): the database (leader, nodes, lag, elections, backup, VACUUM) and the archive of runs.
+  alerts:
+    enabled: false
     labels: {}
 
 # The ValidatingAdmissionPolicy that keeps the core's cluster-wide rights inside <namespacePrefix>-<shard>-* (SHD-007, T-45).
@@ -303,6 +307,19 @@ rqlite:
   enabled: true
   fullnameOverride: rqlite
   replicaCount: 3
+  # rqlite 10.9.1, by digest (docs/database.md, section 9). The chart of the subchart (2.0.0, the newest there is) runs 9.1.3 unless this is set; 10.0.0 to 10.6.6 sent a forwarded write again by
+  # itself (rqlite/rqlite#3000) and must never be run. It is the version the tests run (tools/test/run.sh) and one Renovate group with it; `tests/unit/trepository.nim` checks the two are the same.
+  image:
+    # renovate: datasource=docker depName=rqlite/rqlite
+    tag: "10.9.1@sha256:44a5a30937f89f0ce2738b644bd1a2c813a57fc667e742f1b7f4b7ba554e62eb"
+  # A node that is stopped (an upgrade, a drain) hands the leadership over before it stops: the subchart passes -raft-shutdown-stepdown (the default of 10.9.1 too) and a stop of the leader failed
+  # 1 write of 612 in a scratch cluster (2026-12-14, docs/database.md section 9). It then makes a snapshot, which takes longer on a bigger database: the subchart's 15 s are too short for gigabytes.
+  terminationGracePeriodSeconds: 60
+  # The arguments replace the subchart's whole list, so -fk=true stays. -auto-vacuum-int gives the file back after the deletions of the archive (docs/archive.md): a VACUUM of 308 MB with 90 % of it
+  # free took 0.1 s on a scratch node and the file went down to 31 MB (2026-12-14); it blocks writes while it runs, so it is once a day, not often.
+  extraArgs:
+    - -fk=true
+    - -auto-vacuum-int=24h
   # A database that is starved is the core's trouble too: with a build or a test run on the same node (Kaniko compiles and unpacks for minutes) a node of rqlite with a request of 100m got too
   # little CPU to answer, every writer of the core waited ("timed out enqueuing operation") and the core was restarted (measured 2026-10-18). The CPU request is a share under contention, so
   # it is what keeps the database ahead of the builds; the memory has room for a VACUUM and a snapshot.
