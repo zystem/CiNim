@@ -1,0 +1,333 @@
+{
+ "build": {
+  "build_time": "2026-12-09T23:47:16Z",
+  "commit": "70c921b49571aa8c0a0a31d373e20857fb29f5df",
+  "compiler_command": "musl-gcc",
+  "compiler_toolchain": "gc",
+  "version": "v10.9.1"
+ },
+ "cluster": {
+  "addr": "c491c6954774:4002",
+  "api_addr": "c491c6954774:4001",
+  "https": "false"
+ },
+ "extensions": {
+  "dir": "/rqlite/file/data/extensions",
+  "names": []
+ },
+ "http": {
+  "auth": "disabled",
+  "bind_addr": "[::]:4001",
+  "cluster": {
+   "local_node_addr": "c491c6954774:4002",
+   "timeout": "30s"
+  },
+  "queue": {
+   "_default": {
+    "batch_size": 128,
+    "max_size": 1024,
+    "sequence_number": 0,
+    "timeout": "50ms"
+   }
+  },
+  "tls": {
+   "enabled": "false"
+  }
+ },
+ "mux": {
+  "addr": "c491c6954774:4002",
+  "handlers": "\u0001\u0002",
+  "timeout": "30s",
+  "tls": "disabled"
+ },
+ "network": {
+  "interfaces": {
+   "eth0": {
+    "flags": "up|broadcast|multicast|running",
+    "hardware_address": "ce:34:51:8b:e4:14",
+    "addresses": [
+     {
+      "address": "172.17.0.3/16"
+     }
+    ]
+   },
+   "lo": {
+    "flags": "up|loopback|running",
+    "hardware_address": "",
+    "addresses": [
+     {
+      "address": "127.0.0.1/8"
+     },
+     {
+      "address": "::1/128"
+     }
+    ]
+   }
+  }
+ },
+ "node": {
+  "current_time": "2026-12-14T01:20:14.462546554Z",
+  "start_time": "2026-12-14T01:18:39.286536833Z",
+  "uptime": "1m35.176010019s"
+ },
+ "os": {
+  "executable": "/bin/rqlited",
+  "hostname": "c491c6954774",
+  "page_size": 4096,
+  "pid": 1,
+  "ppid": 0
+ },
+ "runtime": {
+  "GOARCH": "amd64",
+  "GOMAXPROCS": 32,
+  "GOOS": "linux",
+  "kubernetes_hint": false,
+  "num_cpu": 32,
+  "num_goroutine": 23,
+  "version": "go1.27.5"
+ },
+ "store": {
+  "addr": "c491c6954774:4002",
+  "apply_timeout": "10s",
+  "cdc": {
+   "enabled": false
+  },
+  "commit_timeout": "50ms",
+  "db_applied_index": 385,
+  "db_conf": {
+   "fk_constraints": false
+  },
+  "dir": "/rqlite/file/data",
+  "dir_size": 423764400,
+  "dir_size_friendly": "424 MB",
+  "election_timeout": "1s",
+  "fsm_index": 385,
+  "fsm_term": 2,
+  "fsm_update_time": "2026-12-14T01:18:58.152291719Z",
+  "heartbeat_timeout": "1s",
+  "leader": {
+   "addr": "c491c6954774:4002",
+   "node_id": "c491c6954774"
+  },
+  "leader_appended_at_time": "2026-12-14T01:18:58.150446048Z",
+  "no_freelist_sync": false,
+  "node_id": "c491c6954774",
+  "nodes": [
+   {
+    "id": "c491c6954774",
+    "addr": "c491c6954774:4002",
+    "suffrage": "voter"
+   }
+  ],
+  "observer": {
+   "dropped": 0,
+   "observed": 1
+  },
+  "open": true,
+  "raft": {
+   "applied_index": 385,
+   "bolt": {
+    "TxStats": {
+     "PageCount": 6734,
+     "PageAlloc": 27582464,
+     "CursorCount": 1260,
+     "NodeCount": 1169,
+     "NodeDeref": 23,
+     "Rebalance": 0,
+     "RebalanceTime": 0,
+     "Split": 93,
+     "Spill": 1251,
+     "SpillTime": 11547491,
+     "Write": 2041,
+     "WriteTime": 689620655
+    },
+    "FreePageN": 20,
+    "PendingPageN": 4,
+    "FreeAlloc": 98304,
+    "FreelistInuse": 208,
+    "TxN": 37,
+    "OpenTxN": 0
+   },
+   "commit_index": 385,
+   "config": {
+    "LocalID": "c491c6954774",
+    "HeartbeatTimeout": 1000000000,
+    "ElectionTimeout": 1000000000,
+    "LeaderLeaseTimeout": 500000000,
+    "CommitTimeout": 50000000,
+    "SnapshotInterval": 5000000000,
+    "SnapshotThreshold": 8192,
+    "MaxAppendEntries": 64,
+    "ShutdownOnRemove": false,
+    "LogLevel": "WARN",
+    "NoSnapshotRestoreOnStart": false
+   },
+   "fsm_pending": 0,
+   "last_contact": 0,
+   "last_log_index": 385,
+   "last_log_term": 2,
+   "last_snapshot_index": 385,
+   "last_snapshot_term": 2,
+   "latest_configuration": "[{Suffrage:Voter ID:c491c6954774 Address:c491c6954774:4002}]",
+   "latest_configuration_index": 0,
+   "log_size": 8388608,
+   "log_size_friendly": "8.4 MB",
+   "num_peers": 0,
+   "protocol_version": 3,
+   "protocol_version_max": 3,
+   "protocol_version_min": 0,
+   "snapshot_version_max": 1,
+   "snapshot_version_min": 0,
+   "state": "Leader",
+   "term": 2,
+   "transport": {
+    "command_commit_index": 0,
+    "compress_snap": false,
+    "last_append_entries_rx_time": "0001-01-01T00:00:00Z",
+    "leader_commit_index": 0
+   },
+   "voter": true
+  },
+  "ready": true,
+  "reap_read_only_timeout": "0s",
+  "reap_timeout": "0s",
+  "request_marshaler": {
+   "compression_batch": 512,
+   "compression_size": 4096,
+   "force_compression": false
+  },
+  "snapshot_cas": {
+   "owner": null
+  },
+  "snapshot_interval": "5s",
+  "snapshot_store": {
+   "dir": "/rqlite/file/data/wsnapshots",
+   "dir_size": 383844190,
+   "snapshots": [
+    "2-64-1797211127455",
+    "2-285-1797211135840",
+    "2-385-1797211153254"
+   ]
+  },
+  "snapshot_threshold": 8192,
+  "sqlite3": {
+   "compile_options": [
+    "ATOMIC_INTRINSICS=1",
+    "COMPILER=gcc-15.2.0",
+    "DEFAULT_AUTOVACUUM",
+    "DEFAULT_CACHE_SIZE=-2000",
+    "DEFAULT_FILE_FORMAT=4",
+    "DEFAULT_JOURNAL_SIZE_LIMIT=-1",
+    "DEFAULT_MMAP_SIZE=0",
+    "DEFAULT_PAGE_SIZE=4096",
+    "DEFAULT_PCACHE_INITSZ=20",
+    "DEFAULT_RECURSIVE_TRIGGERS",
+    "DEFAULT_SECTOR_SIZE=4096",
+    "DEFAULT_SYNCHRONOUS=0",
+    "DEFAULT_WAL_AUTOCHECKPOINT=0",
+    "DEFAULT_WAL_SYNCHRONOUS=0",
+    "DEFAULT_WORKER_THREADS=0",
+    "DIRECT_OVERFLOW_READ",
+    "ENABLE_COLUMN_METADATA",
+    "ENABLE_DBSTAT_VTAB",
+    "ENABLE_FTS3",
+    "ENABLE_FTS3_PARENTHESIS",
+    "ENABLE_FTS5",
+    "ENABLE_GEOPOLY",
+    "ENABLE_PREUPDATE_HOOK",
+    "ENABLE_RTREE",
+    "ENABLE_SESSION",
+    "ENABLE_UPDATE_DELETE_LIMIT",
+    "MALLOC_SOFT_LIMIT=1024",
+    "MAX_ATTACHED=10",
+    "MAX_COLUMN=2000",
+    "MAX_COMPOUND_SELECT=500",
+    "MAX_DEFAULT_PAGE_SIZE=8192",
+    "MAX_EXPR_DEPTH=1000",
+    "MAX_FUNCTION_ARG=1000",
+    "MAX_LENGTH=1000000000",
+    "MAX_LIKE_PATTERN_LENGTH=50000",
+    "MAX_MMAP_SIZE=0x7fff0000",
+    "MAX_PAGE_COUNT=0xfffffffe",
+    "MAX_PAGE_SIZE=65536",
+    "MAX_SCHEMA=10000000",
+    "MAX_SQL_LENGTH=1000000000",
+    "MAX_TRIGGER_DEPTH=1000",
+    "MAX_VARIABLE_NUMBER=32766",
+    "MAX_VDBE_OP=250000000",
+    "MAX_WORKER_THREADS=8",
+    "MUTEX_PTHREADS",
+    "OMIT_DEPRECATED",
+    "OMIT_SHARED_CACHE",
+    "SYSTEM_MALLOC",
+    "TEMP_STORE=1",
+    "THREADSAFE=1"
+   ],
+   "conn_pool_stats": {
+    "ro": {
+     "max_open_connections": 256,
+     "open_connections": 1,
+     "in_use": 0,
+     "idle": 1,
+     "wait_count": 0,
+     "wait_duration": 0,
+     "max_idle_closed": 0,
+     "max_idle_time_closed": 1,
+     "max_lifetime_closed": 0
+    },
+    "rw": {
+     "max_open_connections": 1,
+     "open_connections": 1,
+     "in_use": 0,
+     "idle": 1,
+     "wait_count": 0,
+     "wait_duration": 0,
+     "max_idle_closed": 0,
+     "max_idle_time_closed": 0,
+     "max_lifetime_closed": 0
+    }
+   },
+   "db_size": 30810112,
+   "db_size_friendly": "31 MB",
+   "extensions": [],
+   "last_modified": "2026-12-14T01:19:13.250648264Z",
+   "mem_stats": {
+    "cache_size": -2000,
+    "freelist_count": 0,
+    "hard_heap_limit": 0,
+    "max_page_count": 4294967294,
+    "page_count": 7522,
+    "page_size": 4096,
+    "soft_heap_limit": 0
+   },
+   "path": "/rqlite/file/data/db.sqlite",
+   "pragmas": {
+    "ro": {
+     "busy_timeout": "5000",
+     "foreign_keys": "0",
+     "journal_mode": "wal",
+     "synchronous": "0",
+     "wal_autocheckpoint": "0"
+    },
+    "rw": {
+     "busy_timeout": "5000",
+     "foreign_keys": "0",
+     "journal_mode": "wal",
+     "synchronous": "0",
+     "wal_autocheckpoint": "0"
+    }
+   },
+   "ro_dsn": "file:/rqlite/file/data/db.sqlite?_fk=false&_journal=WAL&_query_only=true&_sync=0&mode=ro",
+   "rw_dsn": "file:/rqlite/file/data/db.sqlite?_fk=false&_journal=WAL&_sync=0&vfs=rqlite-clock-1",
+   "size": 30810112,
+   "transaction": {
+    "ro": false,
+    "rw": false
+   },
+   "version": "3.54.1",
+   "wal_size": 0
+  },
+  "strong_read_term": 0,
+  "trailing_logs": 10240
+ }
+}

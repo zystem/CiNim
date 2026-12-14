@@ -1,0 +1,13 @@
+{
+ "c491c6954774": {
+  "id": "c491c6954774",
+  "api_addr": "http://c491c6954774:4001",
+  "addr": "c491c6954774:4002",
+  "version": "v10.9.1",
+  "voter": true,
+  "reachable": true,
+  "leader": true,
+  "time": 2.2941e-05,
+  "time_s": "22.941\u00b5s"
+ }
+}

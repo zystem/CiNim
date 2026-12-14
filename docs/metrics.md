@@ -95,6 +95,14 @@ The endpoint can be turned off in Helm (`metrics.enabled: false`, on by default;
 | `cinim_steps{state}`, `cinim_runs{state}` | number of steps and runs by state |
 | `cinim_unread_pods{namespace}` | finished step Pods kept 14 days because core could not read their result or log (an alert in `GET /api/v1/alerts`) |
 | `cinim_launch_gate_open` | 1 if the launch gate is open (RUN-015) |
+| `cinim_rqlite_nodes`, `cinim_rqlite_nodes_reachable`, `cinim_rqlite_has_leader` | the nodes of the shard's rqlite as `/nodes` lists them, those it says are reachable, and 1 when a reachable node leads. The core reads the nodes itself on each scrape (rqlite has no Prometheus endpoint, `docs/database.md` section 9): `cinim_rqlite_nodes 0` means the cluster could not be asked |
+| `cinim_rqlite_node_up{node}`, `cinim_rqlite_node_leader{node}` | 1 when the core read the node's `/status` and `/debug/vars`; 1 when the node says it is the Raft leader |
+| `cinim_rqlite_db_size_bytes{node}`, `cinim_rqlite_db_pages{node}`, `cinim_rqlite_db_freelist_pages{node}` | the SQLite file of the node and what a `VACUUM` would give back |
+| `cinim_rqlite_raft_apply_lag{node}`, `cinim_rqlite_raft_commit_index{node}` | Raft entries committed and not yet applied to the node's database; the commit index |
+| `cinim_rqlite_snapshots_total{node}`, `cinim_rqlite_last_snapshot_create_ms{node}` | snapshots since the node started, and how long the last took to create (writes wait while it is made) |
+| `cinim_rqlite_leader_changes_total{node}`, `cinim_rqlite_leader_not_found_total{node}` | elections the node has seen, and requests it refused for lack of a leader |
+| `cinim_rqlite_backup_uploads_ok_total{node}`, `cinim_rqlite_backup_uploads_failed_total{node}`, `cinim_rqlite_backup_last_upload_bytes{node}` | the uploads of the backup (the leader makes them, and only when something changed) |
+| `cinim_rqlite_auto_vacuums_total{node}`, `cinim_rqlite_auto_vacuums_failed_total{node}` | the automatic `VACUUM`s (`-auto-vacuum-int`, once a day in the chart) |
 | `cinim_archive_overdue_runs` | finished runs that were not written to the store of the history more than a day after their term (`archive_after_days`): the store does not answer, the organisation has none, or the chain of a journal does not check. **An alert: a value above 0 for more than an hour** (`docs/archive.md`, "What to do") |
 | `cinim_archive_exported_total`, `cinim_archive_export_failed_total`, `cinim_archive_chain_broken_total` | counters since the core started: runs written to the store; exports that did not end (the store did not answer, or the object did not read back); runs not exported because the chain of their journal does not check |
 | `cinim_runs_deleted_total`, `cinim_archives_deleted_total` | counters since the core started: runs deleted at the end of their term, and the archive objects among them |

@@ -109,16 +109,16 @@ another one (the core must then be built with `-d:ssl`, see settings.md).
 `rqlite.enabled=false` and `logs.enabled=false` turn the subcharts off; `rqliteUrl`, `logs.victoriaLogsUrls` (in the order of vlagent's
 remoteWrite list) and `logs.vlagentUrl` then point at what you run. Production runs two independent VictoriaLogs nodes (DAT-010).
 
-**Which rqlite.** The chart's rqlite 2.0.0 runs rqlite 9.1.3. rqlite 10.0.0 to 10.6.6 must not be used: a node that forwarded a write to the leader sent it again by itself when it read no answer, so the write could be applied twice (fixed in 10.7.0, [rqlite/rqlite#3000](https://github.com/rqlite/rqlite/issues/3000)). 9.1.3 and 10.7.0 or later are fine. The tests run 10.9.1 (not run against a cluster of the shard: the 9.1.3 of the TESTING cluster was not looked at on 2026-12-10). With any version a write whose answer is lost is an error although it may have been applied.
+**Which rqlite.** The chart of rqlite (2.0.0, the newest there is) runs 9.1.3 by itself; the shard chart sets the image to **rqlite 10.9.1 by digest** (`rqlite.image.tag` of `cinim-shard/values.yaml`; Renovate moves it with the rqlite of the tests, and `tests/unit/trepository.nim` fails when the two differ). rqlite 10.0.0 to 10.6.6 must not be used: a node that forwarded a write to the leader sent it again by itself when it read no answer, so the write could be applied twice (fixed in 10.7.0, [rqlite/rqlite#3000](https://github.com/rqlite/rqlite/issues/3000)). 9.1.3 and 10.7.0 or later are fine. The tests run 10.9.1. **Not run:** the chart with 10.9.1 in a cluster (rendered and linted only; the flags the subchart passes were checked against `rqlited -h` of 10.9.1, and a three-node cluster with the same flags was stopped and killed in Docker, section 9 of `docs/database.md`). An upgrade of a running shard from 9.1.3 is a rolling one with the new image; going back after the new version has written is not tested. With any version a write whose answer is lost is an error although it may have been applied.
 
 ## Monitoring
 
 `metrics.enabled=false` turns `/metrics` of the core off (and `metrics.enabled` of the router chart that of the router). With
 `metrics.monitor.enabled=true` the charts create the scrape objects of a monitoring operator whose CRDs must be installed:
 `metrics.monitor.operator` is `prometheus` (a ServiceMonitor) or `victoriametrics` (a VMServiceScrape). They are made for the core and the
-router, which have a Service with the port, and a Service lists only ready Pods. rqlite gets none: 9.1.3 has no Prometheus endpoint
-(`/metrics` and `/debug/prometheus` answer 404; it has `/status` and the expvar of `/debug/vars`); what the core sees of it is
-`cinim_component_up{kind="rqlite"}`. The VictoriaLogs and vlagent subcharts have their own switches
+router, which have a Service with the port, and a Service lists only ready Pods. rqlite gets none: 9.1.3 and 10.9.1 have no Prometheus endpoint
+(`/metrics` and `/debug/prom` answer 404; they have `/status`, `/nodes` and the expvar of `/debug/vars`); the core reads the nodes on every scrape and
+writes `cinim_rqlite_*` (`docs/metrics.md`), and `cinim_component_up{kind="rqlite"}` says whether it answers. `metrics.alerts.enabled=true` makes a PrometheusRule or a VMRule (`templates/alerts.yaml`) with the alerts of the database and of the archive. The VictoriaLogs and vlagent subcharts have their own switches
 (`victorialogs-0.server.serviceMonitor.enabled`, `vlagent.serviceMonitor.enabled`, ...), which create Prometheus ServiceMonitors only.
 
 The objects do nothing by themselves: an operator reads them. What was run on the TESTING cluster on 2026-11-28 (VictoriaMetrics 1.157.0;
