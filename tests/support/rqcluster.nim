@@ -21,7 +21,7 @@ type
     proxy: Pid                  ## the proxy (its log is proxy.log)
     dir: string                 ## the data and the logs of the processes, the log of the proxy
 
-proc pinnedImage(): string =
+proc pinnedImage*(): string =
   var image = getEnv("CINIM_RQLITE_IMAGE")
   if image.len == 0:
     for line in lines(currentSourcePath().parentDir / ".." / ".." / "tools" / "test" / "run.sh"):
@@ -52,7 +52,7 @@ proc nodeArgs(c: RqCluster; k: int; data: string): seq[string] =
 
 var environ {.importc, header: "<unistd.h>".}: cstringArray
 
-proc spawnLogged(bin: string; args: seq[string]; log: string): Pid =
+proc spawnLogged*(bin: string; args: seq[string]; log: string): Pid =
   ## the program with its output appended to `log` (a pipe that nobody reads would stop it when full)
   let fd = posix.open(log.cstring, O_WRONLY or O_CREAT or O_APPEND, 0o644)
   doAssert fd >= 0, "cannot open " & log

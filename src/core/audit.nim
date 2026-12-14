@@ -39,6 +39,48 @@ initLock(chainLock)
 proc chainHash*(prevHash: string; seq: int64; canonical: string): string =
   toHex(sha256(prevHash & "\n" & $seq & "\n" & canonical)).toLowerAscii
 
+func eventCanonical(at: int64; tenant, actor, action, resource, outcome, detail, before, after, ip: string): string =
+  ## the text a hash of the chain is made over: the fields of a record, in this order (docs/database.md, section 5.8)
+  $(%*{"at": at, "tenant_id": tenant, "actor": actor, "action": action, "resource": resource, "outcome": outcome, "detail": detail, "before": before, "after": after, "ip": ip})
+
+type ChainReport* = object
+  ok*: bool
+  checked*: int
+  firstSeq*, lastSeq*: int64
+  problem*: string
+
+proc verifyChain*(c: var RqClient): ChainReport =
+  ## Reads the whole table of events in the order of `seq` and works every hash out again: a record's `prev_hash` is the hash of the one before, its `hash` is the one its fields give, and no `seq` is
+  ## missing. The oldest record that is kept (the events older than the term are deleted, `prune`) is taken as it stands, unless it is the first of all (seq 1: its `prev_hash` is empty). Used on a
+  ## database that was restored from a backup (core/restoredrill.nim) and by whoever asks the chain (AUD-005).
+  var after = -1'i64
+  var prevSeq = 0'i64
+  var prevHash = ""
+  var first = true
+  var checked = 0
+  var firstSeq, lastSeq = 0'i64
+  while true:
+    let v = c.query(%*[["SELECT seq, at, tenant_id, actor, action, resource, outcome, detail, before, after, ip, prev_hash, hash FROM audit_events WHERE seq > ? ORDER BY seq LIMIT 1000", after]])["results"][0]{"values"}
+    if v == nil or v.len == 0: break
+    for r in v:
+      let seq = r[0].getBiggestInt
+      if first:
+        if seq == 1 and r[11].getStr.len != 0: return ChainReport(problem: "record 1 has a prev_hash", checked: checked, firstSeq: seq, lastSeq: seq)
+        firstSeq = seq
+        first = false
+      else:
+        if seq != prevSeq + 1: return ChainReport(problem: "the records jump from " & $prevSeq & " to " & $seq, checked: checked, firstSeq: firstSeq, lastSeq: prevSeq)
+        if r[11].getStr != prevHash: return ChainReport(problem: "record " & $seq & " does not follow the hash of record " & $prevSeq, checked: checked, firstSeq: firstSeq, lastSeq: prevSeq)
+      let canonical = eventCanonical(r[1].getBiggestInt, r[2].getStr, r[3].getStr, r[4].getStr, r[5].getStr, r[6].getStr, r[7].getStr, r[8].getStr, r[9].getStr, r[10].getStr)
+      if chainHash(r[11].getStr, seq, canonical) != r[12].getStr:
+        return ChainReport(problem: "the hash of record " & $seq & " is not the one its fields give", checked: checked, firstSeq: firstSeq, lastSeq: prevSeq)
+      prevSeq = seq
+      prevHash = r[12].getStr
+      after = seq
+      inc checked
+      lastSeq = seq
+  ChainReport(ok: true, checked: checked, firstSeq: firstSeq, lastSeq: lastSeq)
+
 proc record*(c: var RqClient; now: int64; actor, action, target, outcome: string; detail = ""; before = ""; after = "") =
   ## `outcome` is `ok`, `failed`, `denied` or `throttled`. `before` and `after` are the old and the new value of a variable, or their digests (VAR-006, core/varaudit.nim)
   if action == "login" and outcome == "failed":
@@ -61,8 +103,7 @@ proc record*(c: var RqClient; now: int64; actor, action, target, outcome: string
           headHash = ""
         headKnown = true
       let seq = headSeq + 1
-      let canonical = $(%*{"at": now * 1000, "tenant_id": "", "actor": clip(actor, 100), "action": clip(action, 60), "resource": clip(target, 200), "outcome": outcome,
-                           "detail": clip(detail, maxDetail), "before": clip(before, maxChange), "after": clip(after, maxChange), "ip": ""})
+      let canonical = eventCanonical(now * 1000, "", clip(actor, 100), clip(action, 60), clip(target, 200), outcome, clip(detail, maxDetail), clip(before, maxChange), clip(after, maxChange), "")
       let h = chainHash(headHash, seq, canonical)
       try:
         discard c.execute(%*[["INSERT INTO audit_events (seq, at, tenant_id, actor, action, resource, outcome, detail, before, after, ip, prev_hash, hash) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, ?)",

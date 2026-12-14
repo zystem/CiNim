@@ -240,6 +240,13 @@ const v1ddl = [
   """CREATE TABLE IF NOT EXISTS audit_anchors (
        chain TEXT NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, head_hash TEXT NOT NULL, at INTEGER NOT NULL, exported_at INTEGER NOT NULL DEFAULT 0,
        PRIMARY KEY (chain, to_seq)) STRICT""",
+
+  # the daily check that the backup can be restored (docs/database.md, section 9; core/restoredrill.nim): a row is made when a drill starts (its marker, which the next backup must carry) and
+  # filled in when it ends. `ok` is the verdict, `backup_lag_ms` the time from the marker to the upload that held it, `detail` the checks with their results
+  """CREATE TABLE IF NOT EXISTS restore_drills (
+       id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0 CHECK (ok IN (0, 1)),
+       backup_lag_ms INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail))) STRICT""",
+  "CREATE INDEX IF NOT EXISTS restore_drills_started ON restore_drills (started_at)",
 ]
 
 const v1* = Migration(version: 1, name: "schema v1 (docs/database.md, section 5)", statements: @v1ddl)

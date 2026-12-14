@@ -65,6 +65,34 @@ suite "docs/database.md 10 the databases of the shard and of the storage service
       check shared.code != 0 and "database of the shard" in shared.output
       let lost = render("cinim-storage", "cinim-storage", storageArgs, @["--set", "blobgate.rqliteUrl=http://elsewhere"])
       check lost.code != 0 and "rqlite.enabled installs storage-rqlite" in lost.output
+    test "NFR-007 the backup goes to the S3 door of the storage service of the chart, and the nodes and the drill may reach it and the core may not":
+      let ok = check(@[], @[])
+      check ok.code == 0
+      let off = check(@[], @["--set", "blobgate.config.s3Port=0"])
+      check off.code == 1 and "the door is off" in off.output
+      let elsewhere = check(@["--set", "rqlite.config.backup.storage.endpoint=http://elsewhere:18093"], @[])
+      check elsewhere.code == 1 and "not the S3 door of the storage service" in elsewhere.output
+      let wrongPort = check(@["--set", "rqlite.config.backup.storage.endpoint=http://cinim-storage:18090"], @[])
+      check wrongPort.code == 1 and "not the S3 door" in wrongPort.output
+      let open = check(@[], @["--set-json", "networkPolicy.s3From=[{\"app.kubernetes.io/name\":\"cinim-core\"}]"])
+      check open.code == 1 and "the core can reach port 18093" in open.output and "a node of the shard's rqlite cannot reach port 18093" in open.output
+    test "NFR-007 a key in the values is refused by the chart, and so is no backup that was not acknowledged":
+      let literal = render("cinim-shard", "cinim-shard", shardArgs, @["--set", "rqlite.config.backup.storage.secretAccessKey=abcdef"])
+      check literal.code != 0 and "does not go into the values" in literal.output
+      let none = render("cinim-shard", "cinim-shard", shardArgs, @["--set", "rqlite.config.backup.autoBackup.enabled=false"])
+      check none.code != 0 and "has no backup" in none.output and "acknowledgeNoBackup" in none.output
+      let known = render("cinim-shard", "cinim-shard", shardArgs, @["--set", "rqlite.config.backup.autoBackup.enabled=false", "--set", "rqlite.config.backup.autoRestore.enabled=false", "--set", "backup.acknowledgeNoBackup=true"])
+      check known.code == 0 and "rqlite-restore-drill" notin known.output       # no backup: nothing to restore, so no drill
+      let restoreOnly = render("cinim-shard", "cinim-shard", shardArgs, @["--set", "rqlite.config.backup.autoBackup.enabled=false", "--set", "backup.acknowledgeNoBackup=true"])
+      check restoreOnly.code != 0 and "nothing that restores from" in restoreOnly.output
+    test "NFR-007 the restore drill is a CronJob that asks the live database and restores from where the nodes upload; it can be switched off":
+      let drill = render("cinim-shard", "cinim-shard", shardArgs, @[])
+      check drill.code == 0 and "kind: CronJob" in drill.output and "name: rqlite-restore-drill" in drill.output
+      check "\"/core\", \"restore-drill\", \"begin\"" in drill.output and "\"verify\"" in drill.output
+      check "continue_on_failure\\\":false" in drill.output.replace(" ", "")               # a drill with no backup is a failure (the JSON is in a quoted string: \")
+      let off = render("cinim-shard", "cinim-shard", shardArgs, @["--set", "backup.restoreDrill.enabled=false"])
+      check off.code == 0 and "rqlite-restore-drill" notin off.output
+      check check(@["--set", "backup.restoreDrill.enabled=false"], @[]).code == 0
     test "NFR-012 a service on a database of your own: no rqlite is made, and the chart asks nothing of the policy":
       let own = render("cinim-storage", "cinim-storage", storageArgs, @["--set", "rqlite.enabled=false", "--set", "blobgate.rqliteUrl=http://db.example.test:4001"])
       check own.code == 0

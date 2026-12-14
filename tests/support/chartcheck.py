@@ -23,6 +23,9 @@ def pods(docs):
         if d["kind"] in ("StatefulSet", "Deployment"):
             t = d["spec"]["template"]
             out[d["metadata"]["name"]] = (d["kind"], t["metadata"].get("labels", {}), t["spec"].get("containers", []))
+        elif d["kind"] == "CronJob":
+            t = d["spec"]["jobTemplate"]["spec"]["template"]
+            out[d["metadata"]["name"]] = (d["kind"], t["metadata"].get("labels", {}), t["spec"].get("containers", []) + t["spec"].get("initContainers", []))
     return out
 
 
@@ -80,6 +83,9 @@ def check(shard_docs, storage_docs):
     if not (shard_rq and store_rq and core and blobgate):
         return ["the charts did not render the pods that this check needs (the rqlite of the shard and of the service, the core, blobgate)"]
     rq_h, rq_s, core_l, bg_l = shard_rq[1], store_rq[1], core[1], blobgate[1]
+    drill = sp.get("rqlite-restore-drill")
+    s3 = env_of(blobgate[2], "BLOBGATE_S3_PORT")
+    s3port = int(s3) if s3 and s3.isdigit() else 0
 
     # the two clusters are not mistaken for each other or for the service: no label set of a pod fits the selector of another's policy
     if all(rq_h.get(k) == v for k, v in rq_s.items()) or all(rq_s.get(k) == v for k, v in rq_h.items()):
@@ -98,10 +104,15 @@ def check(shard_docs, storage_docs):
     ]
     if garage:
         reach += [("garage", garage[1], rq_s, False, 4001), ("garage", garage[1], rq_h, False, 4001)]
+    if s3port:
+        # the backup goes in through the S3 door: the nodes of the shard's rqlite and the drill may reach it, and the core may not (nor any other port of the service, which the rule above holds)
+        reach += [("a node of the shard's rqlite", rq_h, bg_l, True, s3port), ("the core", core_l, bg_l, False, s3port)]
+    if drill:
+        reach += [("the restore drill", drill[1], rq_h, True, 4001), ("the restore drill", drill[1], rq_s, False, 4001), ("the restore drill", drill[1], bg_l, bool(s3port), s3port)]
     for who, src, dst, want, port in reach:
         got = allowed(pols, dst, src, port)
         if got != want:
-            which = "the shard's rqlite" if dst is rq_h else "the storage rqlite"
+            which = "the shard's rqlite" if dst is rq_h else ("the storage rqlite" if dst is rq_s else "the storage service")
             faults.append("%s %s reach port %d of %s" % (who, "cannot" if want else "can", port, which))
 
     # the addresses: each reaches its own
@@ -115,6 +126,30 @@ def check(shard_docs, storage_docs):
     elif bg_url not in services:
         faults.append("the storage service's rqlite address %s is not a Service of the storage chart" % bg_url)
 
+    # the backup: where the nodes upload is the S3 door of the storage service of this chart, and the drill restores from the same place with the same keys and asks the same live database
+    secret = next((d for d in shard_docs if d["kind"] == "Secret" and d["metadata"]["name"] == "rqlite"), None)
+    backup = None
+    if secret:
+        raw = (secret.get("stringData") or {}).get("backup.json")
+        if raw:
+            import json
+            backup = json.loads(raw)
+    if backup:
+        endpoint = backup["sub"]["endpoint"]
+        m = re.match(r"^https?://([^:/]+):?([0-9]*)", endpoint or "")
+        if not m or m.group(1) not in services or not s3port or (m.group(2) or "0") != str(s3port):
+            faults.append("the backup goes to %s, which is not the S3 door of the storage service (%s)" % (endpoint, ("port %d" % s3port) if s3port else "the door is off"))
+        for key in ("access_key_id", "secret_access_key"):
+            if not str(backup["sub"].get(key, "")).startswith("$"):
+                faults.append("the backup file holds a literal %s: a key does not go into the values" % key)
+        names = [e["name"] for c in shard_rq[2] for e in (c.get("env") or [])]
+        for var in re.findall(r"\$([A-Z_]+)", raw):
+            if var not in names:
+                faults.append("the backup file reads $%s and the rqlite container does not have it in its environment" % var)
+    if drill:
+        live = host(next((a for c in drill[2] for a in c.get("command", []) if str(a).startswith("http://") and a != "http://127.0.0.1:4001"), None))
+        if live != "rqlite":
+            faults.append("the restore drill asks %s as the live database, not the shard's rqlite" % live)
     # one version, by digest
     def image(pod):
         return next(c["image"] for c in pod[2] if c["name"] == "rqlite")

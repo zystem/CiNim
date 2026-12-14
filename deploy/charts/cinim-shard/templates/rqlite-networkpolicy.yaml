@@ -18,6 +18,9 @@ spec:
   ingress:
     - from:
         - podSelector: {matchLabels: {app.kubernetes.io/name: cinim-core}}
+        {{- if and .Values.backup.restoreDrill.enabled .Values.rqlite.config.backup.autoBackup.enabled }}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: cinim-restore-drill}}        # the daily restore drill (templates/restore-drill.yaml)
+        {{- end }}
         {{- with .Values.rqliteAccess.extraFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

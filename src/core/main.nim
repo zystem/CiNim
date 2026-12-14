@@ -6,7 +6,7 @@
 import std/[times, os, strutils, posix, atomics, uri]
 import common/[rqlite, ctrlauth]
 import health
-import ldapauth, apiauth, archive, artifactsweep, cachestore, objectstore, schema, scheduler, triggers, artifactingest, api, logcollector, logcircuit, loggate, routerclient, orgrules, streamhub, vaultsetup, secretvault, kekprovider, certwatch
+import ldapauth, apiauth, archive, restoredrill, artifactsweep, cachestore, objectstore, schema, scheduler, triggers, artifactingest, api, logcollector, logcircuit, loggate, routerclient, orgrules, streamhub, vaultsetup, secretvault, kekprovider, certwatch
 
 if paramCount() >= 1 and paramStr(1) == "admin-password-reset":
   # `kubectl -n <ns> exec deploy/cinim-core -- /core admin-password-reset`: a new password and a new token for the user `admin` (IAM-001, D-50), written as the line
@@ -50,6 +50,11 @@ if paramCount() >= 1 and paramStr(1) == "rekey":
   if rep.retry: stderr.writeLine "core: a key service did not answer: run it again"
   if rep.ok and not dry: echo "core: start the core with the new key now (docs/hardware-key.md); the old key opens nothing in this database any more"
   quit (if rep.ok: 0 else: 1)
+
+if paramCount() >= 1 and paramStr(1) == "restore-drill":
+  # `/core restore-drill begin|verify ...` (docs/database.md, section 9): the two steps of the daily check that the backup of rqlite can be restored; the CronJob of the chart runs them, with a node
+  # of rqlite that restores the backup between them (core/restoredrill.nim)
+  quit runDrill(commandLineParams()[1 .. ^1])
 
 if paramCount() >= 3 and paramStr(1) == "conductor-credential":
   # `/core conductor-credential <namespace> <conductor id>`: what a conductor of that organisation proves itself with (IAM-003). The controller will
