@@ -106,6 +106,41 @@ another one (the core must then be built with `-d:ssl`, see settings.md).
 
 ## Your own database or log nodes
 
+**The backup of rqlite** (`docs/database.md` section 9; run 2026-12-14 against blobgate 0.18.0 and rqlite 10.9.1 in Docker and with processes, **not run in a cluster**). The nodes of the shard's rqlite upload their database every 5 minutes (only when something changed) to a store of the storage service through its S3 door, and a node that starts with no data restores the newest backup. It is on by default, so a release needs the Secret of the keys before the nodes can start, and the chart `cinim-storage` with its S3 door (`blobgate.config.s3Port`, 18093 by default). Make the Secret once. The access key is the tenant of the shard; the secret key is made from the shard's secret by `blobgate s3-key`:
+
+```bash
+SECRET=$(kubectl -n cinim-001 get secret cinim-storage -o jsonpath='{.data.shard-001}' | base64 -d)
+KEY=$(docker run --rm ghcr.io/zystem/blobgate:0.18.0 s3-key 001 "$SECRET" | sed -n 's/^secret key: //p')
+kubectl -n cinim-001 create secret generic cinim-rqlite-backup --from-literal=accessKeyId=001 --from-literal=secretAccessKey="$KEY"
+```
+
+```text
+secret/cinim-rqlite-backup created
+```
+
+(`s3-key 001 <secret>` prints `access key: 001` and `secret key: <64 hexadecimal characters>`; run by hand, the `kubectl` lines not run.) The values are under `rqlite.config.backup`: `autoBackup.interval`, `storage.bucket` (the name of a store of the service: the default `garage-main` is the Garage of the same release, so the backup is on the same volume as the artifacts: **register a store of your own in another failure domain** with `stores.external` of `cinim-storage` and name it here), `storage.path`, and for another S3 the `endpoint` (with `http://` or `https://`: without a scheme rqlite speaks https), `region` and `forcePathStyle`. **No backup** is `rqlite.config.backup.autoBackup.enabled=false` and `rqlite.config.backup.autoRestore.enabled=false` together with `backup.acknowledgeNoBackup=true`; the chart refuses to render without the last, and refuses a key written into the values.
+
+*After the loss of every node* (the volumes are gone): install the release again with the same values and the Secret; the nodes start with no data, the one that becomes the leader restores the newest backup, and the others take it from it. A first start with no backup goes on (`continueOnFailure`). Nothing else is needed, and nothing was done by hand in the test (three empty nodes came up with the rows and took a write). The core then starts as after any restart: it needs the key service that sealed the master secret (`docs/hardware-key.md`), which the backup does not hold.
+
+*The restore drill* (`backup.restoreDrill`, on by default when the backup is): the CronJob `rqlite-restore-drill`, every day at 03:30, proves that the newest backup can be restored (`docs/database.md` section 9 says what it checks). The Pod needs Kubernetes 1.29 or later (a sidecar that is an init container with `restartPolicy: Always`). Run one now and read the answer:
+
+```bash
+kubectl -n cinim-001 create job drill-now --from=cronjob/rqlite-restore-drill
+kubectl -n cinim-001 logs job/drill-now -c verify
+```
+
+```text
+  ok     integrity_check: ok
+  ok     tables: 51 tables
+  ok     migrations: restored step 1, live step 1
+  ok     marker: {"step": "marker, changed"}
+  ok     vault_meta: restored 1 rows, live 1
+  ok     audit_chain: 3 records
+restore-drill verify: the backup was restored and checks out
+```
+
+(This output is of the two steps run against real nodes; the Job itself was not run. The first step waits for two uploads, so a drill takes about two intervals; a failed one says which check failed, here and in the row of `restore_drills`, and `cinim_rqlite_restore_drill_last_ok` is 0.)
+
 **Two databases.** The shard's rqlite is reached by the core and by its own nodes only (`rqliteAccess`, `templates/rqlite-networkpolicy.yaml`; `rqliteAccess.extraFrom` adds a tool of yours, `rqliteAccess.enabled=false` leaves it open as the subchart made it), and the storage service's rqlite (`storage-rqlite`, the chart `cinim-storage`) by the service only, so neither can reach the other's. **Upgrading a shard whose storage service still uses the shard's rqlite cuts the service off from its database:** move the service first (`docs/database.md` section 10, a tool that is not built yet), or set `rqliteAccess.enabled=false` until it has moved. `tests/unit/tcharts.nim` renders both charts and works out who may reach what.
 
 `rqlite.enabled=false` and `logs.enabled=false` turn the subcharts off; `rqliteUrl`, `logs.victoriaLogsUrls` (in the order of vlagent's

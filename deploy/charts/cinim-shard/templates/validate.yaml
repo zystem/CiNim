@@ -23,3 +23,20 @@ Two releases of one shard collide on the cluster-scoped objects (the ClusterRole
 {{- if and .Values.hsmgate.enabled .Values.tls.certManager.issuerRef.name (ne .Values.tls.certManager.issuerRef.name .Values.hsmgate.tls.issuerRef.name) }}
 {{- fail "the certificates of hsmgate follow the issuer of the others: set hsmgate.tls.issuerRef to the same as tls.certManager.issuerRef" }}
 {{- end }}
+{{- /* docs/database.md, section 9: the backup of rqlite. No backup is a decision that is written down; keys are never values. */ -}}
+{{- if .Values.rqlite.enabled }}
+{{- $b := .Values.rqlite.config.backup }}
+{{- if not $b.autoBackup.enabled }}
+{{- if not .Values.backup.acknowledgeNoBackup }}
+{{- fail "rqlite has no backup (rqlite.config.backup.autoBackup.enabled is false): a node that is lost takes the database and the master secret with it. Set the target of the backup (docs/deployment.md, \"The backup of rqlite\"), or say that you know with backup.acknowledgeNoBackup=true" }}
+{{- end }}
+{{- else }}
+{{- range $k := list "accessKeyId" "secretAccessKey" }}
+{{- $v := toString (index $b.storage $k) }}
+{{- if and $v (not (hasPrefix "$" $v)) }}{{ fail (printf "rqlite.config.backup.storage.%s is a literal: a key does not go into the values. Write $NAME (rqlite reads it from the environment) and fill the environment from a Secret with rqlite.extraEnv" $k) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- if and $b.autoRestore.enabled (not $b.autoBackup.enabled) }}
+{{- fail "rqlite.config.backup.autoRestore is on and autoBackup is off: there is nothing that restores from" }}
+{{- end }}
+{{- end }}

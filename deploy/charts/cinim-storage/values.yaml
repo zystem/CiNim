@@ -18,6 +18,7 @@ blobgate:
     tag: ""                           # the appVersion of the blobgate chart when empty
   config:
     port: 18090
+    s3Port: 18093                     # the S3 door (blobgate docs/s3.md): rqlite of the shard uploads its backup here (docs/database.md, section 9). 0 turns it off, and then the backup goes elsewhere
     shimPort: 18091                   # D-61, docs/storage-module.md "Direct transfer from the shim": a step's shim sends the bytes straight here, with a grant that the core made. 0 turns it off
   networkPolicy:
     enabled: false                    # this chart makes the policies below (the port for shims is open to the organisations' namespaces, the other port to the core only)
@@ -101,3 +102,8 @@ tools:
 networkPolicy:
   enabled: true
   coreLabels: {app.kubernetes.io/name: cinim-core}
+  # Who may reach the S3 door: the nodes of the shard's rqlite (the backup) and the Pod of the restore drill, which restores it. Selectors of Pod labels in this namespace; the labels of the rqlite of
+  # cinim-shard are the subchart's (`component: voter`). Only the door's port, and only these: the key of the door is the tenant's, but the network is the second lock.
+  s3From:
+    - {app.kubernetes.io/component: voter}
+    - {app.kubernetes.io/name: cinim-restore-drill}

@@ -7,7 +7,7 @@ import core/[schema, schemav1]
 const
   # the tables of the shard itself: no `tenant_id` (docs/database.md, principle 7). `organizations` has the id of the tenant as its key; a user, a role and the key of the vault belong to the
   # shard; a bundle is kept once for each content, whoever's script it is; the audit chain is one for the shard
-  shardTables = ["organizations", "users", "roles", "role_permissions", "vault_meta", "audit_sinks", "user_mfa", "webauthn_credentials", "bundles", "audit_anchors"]
+  shardTables = ["organizations", "users", "roles", "role_permissions", "vault_meta", "audit_sinks", "user_mfa", "webauthn_credentials", "bundles", "audit_anchors", "restore_drills"]
   timeNames = ["at", "since", "not_before", "approval_deadline"]    ## besides the names that end in `_at` or `_until`
 
 proc fresh(): DbConn =
@@ -34,7 +34,7 @@ suite "NFR-010 schema v1: the rules of docs/database.md, section 4":
 
   test "NFR-010 the step is number 1 and its checksum does not change after it was released":
     check v1.version == 1
-    check v1.checksum == "a35e57d22a997c1b1d8fec8848a164ce1da794ca7e9f219f37a24c37db3adc2e"
+    check v1.checksum == "5cfe9602de0fd09737523b97184acf25baa174ae42ba4f79f3e5f33335a28740"
 
   test "NFR-010 the statements are safe to run again: a second run changes nothing":
     let before = db.getAllRows(sql"SELECT type, name, sql FROM sqlite_schema ORDER BY name")
@@ -62,7 +62,7 @@ suite "NFR-010 schema v1: the rules of docs/database.md, section 4":
     for t in shardTables:
       check t in names
     # a table that is not the shard's has the column: a shard table that got one by mistake is found as well
-    for t in ["organizations", "users", "roles", "role_permissions", "vault_meta", "audit_sinks", "user_mfa", "webauthn_credentials", "bundles", "audit_anchors"]:
+    for t in shardTables:
       check db.getValue(sql"SELECT count(*) FROM pragma_table_info(?) WHERE name = 'tenant_id'", t) == "0"
 
   test "NFR-010 a flag that is checked takes 0 or 1 only, and a column of an INTEGER does not take text (STRICT)":

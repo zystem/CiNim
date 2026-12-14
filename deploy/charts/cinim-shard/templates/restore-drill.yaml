@@ -1,0 +1,97 @@
+{{- if and .Values.rqlite.enabled .Values.rqlite.config.backup.autoBackup.enabled .Values.backup.restoreDrill.enabled }}
+{{- $b := .Values.rqlite.config.backup }}
+# The daily check that the backup can be restored (docs/database.md, section 9; core/restoredrill.nim). A Pod of three containers in this order: `marker` puts a marker row into the live database and
+# waits until the backup that holds it has been uploaded; `rqlite` (a sidecar that stays up while the Pod's containers run) starts with no data and restores that backup, as a node that comes up after
+# the loss of the cluster does; `verify` asks it (integrity, tables, migrations, the marker, the sealed master secret, the chain of the audit) and writes the verdict into the marker row, where the core
+# reads it (`cinim_rqlite_restore_drill_*`). It restores from the same place the live nodes upload to, with the same keys (`rqlite.extraEnv`); its restore file is not the nodes': a drill with no
+# backup is a failure, where a first start of the cluster may go on (`continue_on_failure`).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rqlite-restore-drill
+  namespace: {{ include "cinim-shard.ns" . }}
+  labels:
+    {{- include "cinim-shard.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  restore.json: {{ dict "version" 1 "type" ($b.storage.type | default "s3") "timeout" "120s" "continue_on_failure" false "sub" (dict "access_key_id" $b.storage.accessKeyId "secret_access_key" $b.storage.secretAccessKey "endpoint" $b.storage.endpoint "region" $b.storage.region "bucket" $b.storage.bucket "path" $b.storage.path "force_path_style" ($b.storage.forcePathStyle | default false)) | toJson | quote }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: rqlite-restore-drill
+  namespace: {{ include "cinim-shard.ns" . }}
+  labels:
+    app.kubernetes.io/name: cinim-restore-drill
+    {{- include "cinim-shard.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.backup.restoreDrill.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ .Values.backup.restoreDrill.timeoutSeconds }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: cinim-restore-drill
+            {{- include "cinim-shard.labels" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10050
+            runAsGroup: 10050
+            fsGroup: 10050
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - {name: drill, emptyDir: {}}
+            - {name: data, emptyDir: {}}
+            - name: restore
+              secret: {secretName: rqlite-restore-drill, defaultMode: 0440}
+          initContainers:
+            - name: marker
+              image: {{ include "cinim-shard.image" . | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["/core", "restore-drill", "begin", "--live", {{ include "cinim-shard.rqliteUrl" . | quote }}, "--out", "/drill/marker", "--timeout", {{ sub (int .Values.backup.restoreDrill.timeoutSeconds) 300 | quote }}]
+              volumeMounts: [{name: drill, mountPath: /drill}]
+              securityContext: &drillSecurity
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: ["ALL"]}
+              resources:
+                {{- toYaml .Values.backup.restoreDrill.resources | nindent 16 }}
+            # a native sidecar: it starts after `marker` has ended (the backup is uploaded by then) and runs until the Pod ends. It listens on 127.0.0.1 only (a copy of the production database must not be
+            # reachable from other Pods), so it has no probe: `verify` waits for its /readyz itself
+            - name: rqlite
+              image: {{ .Values.rqlite.image.repository | default "docker.io/rqlite/rqlite" }}:{{ .Values.rqlite.image.tag }}
+              restartPolicy: Always
+              args:
+                - -http-addr=127.0.0.1:4001
+                - -http-adv-addr=127.0.0.1:4001
+                - -raft-addr=127.0.0.1:4002
+                - -raft-adv-addr=127.0.0.1:4002
+                - -auto-restore=/config/restore.json
+                - /rqlite/file/data
+              env:
+                {{- toYaml .Values.rqlite.extraEnv | nindent 16 }}
+              volumeMounts:
+                - {name: data, mountPath: /rqlite/file}
+                - {name: restore, mountPath: /config, readOnly: true}
+              securityContext: *drillSecurity
+              resources:
+                {{- toYaml .Values.backup.restoreDrill.resources | nindent 16 }}
+          containers:
+            - name: verify
+              image: {{ include "cinim-shard.image" . | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["/core", "restore-drill", "verify", "--live", {{ include "cinim-shard.rqliteUrl" . | quote }}, "--restored", "http://127.0.0.1:4001", "--marker", "/drill/marker"]
+              volumeMounts: [{name: drill, mountPath: /drill, readOnly: true}]
+              securityContext: *drillSecurity
+              resources:
+                {{- toYaml .Values.backup.restoreDrill.resources | nindent 16 }}
+{{- end }}
