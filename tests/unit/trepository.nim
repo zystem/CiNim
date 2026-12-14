@@ -367,7 +367,7 @@ suite "CLAUDE.md rules: the repository keeps them":
       check found > 0
       if m["matchStrings"][0].getStr.contains("renovate:"): matched += found
     check annotated > 0 and matched == annotated
-  test "rqlite is one version, with one digest, in the chart of the shard, in the tests of a workstation and in the image of the tests (docs/database.md, section 9)":
+  test "rqlite is one version, with one digest, in the chart of the shard, in the chart of the storage service, in the tests of a workstation and in the image of the tests (docs/database.md, section 9)":
     let run = readFile(root() / "tools/test/run.sh")
     let chart = readFile(root() / "deploy/charts/cinim-shard/values.yaml")
     let dockerfile = readFile(root() / "tools/image/Dockerfile.test")
@@ -376,6 +376,9 @@ suite "CLAUDE.md rules: the repository keeps them":
     check chart.find(re("tag: \"([0-9.]+)@(sha256:[a-f0-9]{64})\""), tag) >= 0
     check dockerfile.find(re"ARG RQLITE_VERSION=([0-9.]+)", version) >= 0
     check tag == pin
+    var storageTag: array[2, string]
+    check readFile(root() / "deploy/charts/cinim-storage/values.yaml").find(re("tag: \"([0-9.]+)@(sha256:[a-f0-9]{64})\""), storageTag) >= 0
+    check storageTag == pin
     check version[0] == pin[0]
     # 10.0.0 to 10.6.6 sent a forwarded write again by itself (rqlite/rqlite#3000): 10.7.0 or later
     let parts = pin[0].split('.').mapIt(parseInt(it))

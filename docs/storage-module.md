@@ -8,7 +8,7 @@ One service that the core, and nothing else of the platform, talks to for object
 
 ```
 shard (cinim-shard)                      cinim-storage (blobgate; a Deployment with no volume)
-  core ── HTTP, token per request ─────►  API (port 18090) ── stores, inventory, repair queue, lease: tables `storage_*` in rqlite
+  core ── HTTP, token per request ─────►  API (port 18090) ── stores, inventory, repair queue, lease: tables `storage_*` in its own rqlite
 step Pods' shims ── HTTP, a grant ─────►  port for shims (18091): PUT of a part, GET of a range, nothing else
                                            ├── store "garage-main" ──► Garage (S3), installed by the chart
                                            └── a mirror of any nodes ──► WebDAV, FTP, SFTP, S3, a local disk ...
@@ -40,7 +40,7 @@ The contract is blobgate's (its `openapi.yaml`; the process tests of this reposi
 
 ## The chart `cinim-storage` and its stores
 
-`deploy/charts/cinim-storage`, one release per shard, into the namespace of the shard (so that it finds the shard's rqlite at `http://rqlite`). It is a thin chart around **blobgate as a dependency** (`Chart.yaml`: the chart `oci://ghcr.io/zystem/charts/blobgate`, its archive kept in `charts/` because the deploy profile of the pipeline reaches nothing but the API server; after a change of the version run `helm dependency update deploy/charts/cinim-storage`). What it adds:
+`deploy/charts/cinim-storage`, one release per shard, into the namespace of the shard. **It brings a rqlite of its own** (`storage-rqlite`, the official chart as a dependency: `rqlite.*` in `values.yaml`, 3 nodes by default, `rqlite.replicaCount=1` for a small installation, `rqlite.enabled=false` for a database of your own with `blobgate.rqliteUrl`), so that the writes, the elections, the snapshots and the restore of the service's database are not the shard's, and the chart refuses `http://rqlite`, the shard's. The policies let the service reach its rqlite and nothing else reach it (`docs/database.md` section 10). It is a thin chart around **blobgate as a dependency** (`Chart.yaml`: the chart `oci://ghcr.io/zystem/charts/blobgate`, its archive kept in `charts/` because the deploy profile of the pipeline reaches nothing but the API server; after a change of the version run `helm dependency update deploy/charts/cinim-storage`). What it adds:
 
 * **Names.** The Service, the Deployment and the Pods are called `cinim-storage` (`blobgate.nameOverride` and `fullnameOverride`): the core's address, the egress rule that the core makes for the namespaces of the organisations and the policies below rely on it. Every value of the blobgate chart is set under `blobgate:` (its image `ghcr.io/zystem/blobgate`, replicas, ports, resources, `config.*`, the backup of the database).
 * **The Secret** `cinim-storage` (or yours, `blobgate.existingSecret`): `shards` (`001=<secret>`), `adminToken`, `sealKey`, and `shard-001` that the core's chart reads (`storage.tokenSecret`). Made from `secrets.*` when those are given; nothing is generated at render time, and the chart refuses secrets that are too short.

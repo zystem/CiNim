@@ -2,5 +2,8 @@ dependencies:
 - name: blobgate
   repository: oci://ghcr.io/zystem/charts
   version: 0.18.0
-digest: sha256:6cd2a6e7f6c875e132844f947299c69cf2592bf2df4f4f64ff08fb3cfeb55d8f
-generated: "2026-12-12T17:52:41.974239266+02:00"
+- name: rqlite
+  repository: https://rqlite.github.io/helm-charts
+  version: 2.0.0
+digest: sha256:be9f5f40cd88b8c8a332eb4cccf7dd995dd46e3500255a1d31ec114d1c19a54f
+generated: "2026-12-14T04:16:31.527912687+02:00"

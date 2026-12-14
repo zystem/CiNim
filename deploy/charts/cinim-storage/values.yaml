@@ -11,7 +11,7 @@ blobgate:
   nameOverride: cinim-storage
   fullnameOverride: cinim-storage
   existingSecret: cinim-storage       # made by this chart from `secrets` when those are given; else a Secret of yours with the keys shards, adminToken, sealKey and shard-<shard>
-  rqliteUrl: http://rqlite            # the shard's own rqlite; a service of several shards needs one of its own
+  rqliteUrl: http://storage-rqlite    # the service's own rqlite (the `rqlite:` block below), never the shard's `http://rqlite` (docs/database.md, section 10); a service of several shards needs one of its own
   replicas: 1                         # more than one is fine: the pass of repair and check is done by the one that holds the lease
   image:
     repository: ghcr.io/zystem/blobgate
@@ -24,6 +24,39 @@ blobgate:
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 512Mi}
+
+# The service's own database (docs/database.md, section 10): a rqlite cluster that is not the shard's, so that the writes of the service do not take the core's Raft log and an election, a snapshot or a
+# restore of one does not stop the other. The official chart, as in cinim-shard; the names are of its own, so that its pods are not taken for the service's (the policies below select by them).
+# `replicaCount: 1` is a small installation (one more Pod with small requests); a service on a database that you run yourself turns this off (`enabled: false`) and sets `blobgate.rqliteUrl`.
+rqlite:
+  enabled: true
+  nameOverride: storage-rqlite
+  fullnameOverride: storage-rqlite
+  replicaCount: 3
+  # The same version, by digest, as in cinim-shard and in the tests (one Renovate group; tests/unit/trepository.nim checks it): 10.0.0 to 10.6.6 sent a forwarded write again by itself (rqlite/rqlite#3000).
+  image:
+    # renovate: datasource=docker depName=rqlite/rqlite
+    tag: "10.9.1@sha256:44a5a30937f89f0ce2738b644bd1a2c813a57fc667e742f1b7f4b7ba554e62eb"
+  terminationGracePeriodSeconds: 60     # a node hands the leadership over and makes a snapshot before it stops (docs/database.md, section 9)
+  extraArgs:
+    - -fk=true
+    - -auto-vacuum-int=24h
+  # What the service writes is small (the list of stores, the blocks of the objects), so the requests are small; the core's rqlite asks for a CPU, this one for a fifth of it.
+  resources:
+    requests: {cpu: 200m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  persistence:
+    enabled: true
+    size: 5Gi
+  # The policy of the subchart lets anything reach port 4001; the chart's own (templates/networkpolicy.yaml) lets only the service reach it, and only the nodes reach each other.
+  networkPolicy:
+    enabled: false
+  livenessProbe:
+    httpGet: {path: '/readyz?noleader', port: http}
+    initialDelaySeconds: 60
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 15
 
 # The secrets, when the chart is to make the Secret named in `blobgate.existingSecret`. Nothing is generated at render time.
 # Every one must be random text, not a word or a phrase (only the length is checked): make each with `openssl rand -hex 32`, once, and keep it.

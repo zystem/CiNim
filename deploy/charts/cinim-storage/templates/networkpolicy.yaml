@@ -24,6 +24,30 @@ spec:
       ports:
         - {protocol: TCP, port: {{ .Values.blobgate.config.shimPort }}}
 {{- end }}
+{{- if .Values.rqlite.enabled }}
+---
+# The service's own rqlite (docs/database.md, section 10): its API is reached by the service and by nothing else (not the core, whose rqlite is another one), and the Raft port only by the
+# nodes of this cluster. The policy of the subchart is off (`rqlite.networkPolicy.enabled: false`) because it opens port 4001 to every Pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Values.rqlite.fullnameOverride }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "cinim-storage.labels" . | nindent 4 }}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Values.rqlite.nameOverride }}, app.kubernetes.io/instance: {{ .Release.Name }}}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: cinim-storage, app.kubernetes.io/instance: {{ .Release.Name }}}}
+      ports:
+        - {protocol: TCP, port: 4001}
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: {{ .Values.rqlite.nameOverride }}, app.kubernetes.io/instance: {{ .Release.Name }}}}
+      ports:
+        - {protocol: TCP, port: 4001}
+        - {protocol: TCP, port: 4002}
+{{- end }}
 {{- if .Values.stores.garage.enabled }}
 ---
 apiVersion: networking.k8s.io/v1

@@ -302,6 +302,13 @@ hsmgate:
   tls:
     issuerRef: {name: cinim-ca, kind: Issuer, group: cert-manager.io}      # the same as tls.certManager.issuerRef when that names an issuer
 
+# Who may reach the shard's rqlite (templates/rqlite-networkpolicy.yaml; docs/database.md, section 10): the core and the nodes of the cluster, and what `extraFrom` lists (podSelector or
+# namespaceSelector entries of a NetworkPolicy `from`, for a tool of yours that must read the database). The storage service has a database of its own and cannot reach this one. **A storage service
+# that still uses this database loses it when this is on:** move it first (section 10 of docs/database.md), or turn this off (`enabled: false`) until it has moved.
+rqliteAccess:
+  enabled: true
+  extraFrom: []
+
 # The subcharts (official charts). The names are fixed so that the core finds them.
 rqlite:
   enabled: true
@@ -320,6 +327,9 @@ rqlite:
   extraArgs:
     - -fk=true
     - -auto-vacuum-int=24h
+  # off: it lets every Pod reach port 4001; `rqliteAccess` below is the policy of this chart
+  networkPolicy:
+    enabled: false
   # A database that is starved is the core's trouble too: with a build or a test run on the same node (Kaniko compiles and unpacks for minutes) a node of rqlite with a request of 100m got too
   # little CPU to answer, every writer of the core waited ("timed out enqueuing operation") and the core was restarted (measured 2026-10-18). The CPU request is a share under contention, so
   # it is what keeps the database ahead of the builds; the memory has room for a VACUUM and a snapshot.

@@ -8,3 +8,5 @@
 {{- end }}
 {{- if not .Values.blobgate.existingSecret }}{{ fail "blobgate.existingSecret names the Secret of the service (made by this chart from `secrets`, or yours)" }}{{ end }}
 {{- if not (or .Values.stores.garage.enabled .Values.stores.external .Values.stores.mirrors) }}{{ fail "no store is on: enable stores.garage, or list stores.external or stores.mirrors" }}{{ end }}
+{{- if and .Values.rqlite.enabled (ne .Values.blobgate.rqliteUrl (printf "http://%s" .Values.rqlite.fullnameOverride)) }}{{ fail (printf "rqlite.enabled installs %s, and blobgate.rqliteUrl is %s: point the service at it, or set rqlite.enabled to false to use a database of your own" .Values.rqlite.fullnameOverride .Values.blobgate.rqliteUrl) }}{{ end }}
+{{- if eq (trimSuffix "/" .Values.blobgate.rqliteUrl) "http://rqlite" }}{{ fail "blobgate.rqliteUrl is http://rqlite, the database of the shard: the storage service has a database of its own (docs/database.md, section 10)" }}{{ end }}
