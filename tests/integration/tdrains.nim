@@ -1,9 +1,9 @@
 ## DAT-003, D-27: what a step left on the run's volume because the shim could not hand it to the core (core/drains.nim), against a real rqlite. The core remembers the step, names the
 ## order to its organisation's controller in every answer until the controller says it is done, waits after a failure that may pass, gives up after a day, keeps the run's volume
 ## meanwhile and lets the ArtifactIngest take the files of a step that has ended. Needs CINIM_RQLITE_URL.
-import std/[unittest, json, os, times, options]
+import std/[unittest, json, os, times, options, httpclient]
 import common/[rqlite, ctrlauth, shimstate]
-import core/[schema, scheduler, loggate, logcircuit, runstorage, drains]
+import core/[schema, scheduler, loggate, logcircuit, runstorage, drains, rqmonitor]
 
 let url = getEnv("CINIM_RQLITE_URL")
 unenrolledControllers = true       # the controllers of these tests have no identity (T-46)
@@ -124,3 +124,23 @@ suite "DAT-003 the drain of a step's leavings":
       let other = handlePoll(c, defaultProfile, "master", PollRequest(session_id: "jc-o-" & sfx, namespace: "cinim-001-nobody-" & sfx, free_pod_slots: 0))
       check other.orderOf(r).len == 0
       check poll(push = true).orderOf(r).len == 0
+    test "NFR-006 a poll that has nothing to give up writes nothing: a write that changes nothing is an entry of the Raft log, and every controller polls every second":
+      clean()
+      proc executions(): int =
+        var total = 0
+        var http = newHttpClient(timeout = 3000)
+        defer: http.close()
+        for n in pollCluster(url).nodes:
+          total += parseJson(http.getContent(n.apiAddr & "/debug/vars"))["http"]["executions"].getInt
+        total
+      discard c.dueDrains(defaultProfile, getTime().toUnix())          # the first call may do what the others after it do not
+      let before = executions()
+      for i in 0 ..< 20: discard c.dueDrains(defaultProfile, getTime().toUnix())
+      check executions() == before
+      # a drain that is older than a day is given up, and that is one write
+      discard c.execute(%*[["INSERT INTO step_drains (run_id, ordinal, attempt, tenant_id, profile_id, created_at, updated_at) VALUES (?, 0, 1, 't1', ?, ?, ?)", "stale-" & sfx, defaultProfile,
+                            (getTime().toUnix() - 2 * 86400) * 1000, (getTime().toUnix() - 2 * 86400) * 1000]])
+      let beforeGiveUp = executions()
+      check c.dueDrains(defaultProfile, getTime().toUnix()).len == 0
+      check executions() > beforeGiveUp
+      check c.query(%*[["SELECT state FROM step_drains WHERE run_id = ?", "stale-" & sfx]])["results"][0]["values"][0][0].getStr == "failed"

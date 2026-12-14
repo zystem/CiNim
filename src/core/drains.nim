@@ -45,7 +45,11 @@ proc noteUndelivered*(c: var RqClient; runId: string; ordinal, attempt: int; rea
 
 proc dueDrains*(c: var RqClient; profileId: string; now: int64): seq[DrainRow] =
   ## the drains of this organisation to order now: pending, not waiting for a retry; the ones older than a day are given up here
-  discard c.execute(%*[["UPDATE step_drains SET state = 'failed', detail = 'given up after a day', updated_at = ? WHERE state = 'pending' AND created_at < ?", now * 1000, (now - giveUpAfter) * 1000]])
+  # the poll of every controller comes here every second: a write that changes nothing is still an entry of the Raft log, so the rows are looked for first (a read that is a little old only
+  # gives a drain up one poll later) and the write is made when there is one (measured 2026-12-14: one write for each poll of a controller that had nothing to do)
+  let stale = c.query(%*[["SELECT 1 FROM step_drains WHERE state = 'pending' AND created_at < ? LIMIT 1", (now - giveUpAfter) * 1000]], level = rlWeak)["results"][0]{"values"}
+  if stale != nil and stale.len > 0:
+    discard c.execute(%*[["UPDATE step_drains SET state = 'failed', detail = 'given up after a day', updated_at = ? WHERE state = 'pending' AND created_at < ?", now * 1000, (now - giveUpAfter) * 1000]])
   let r = c.query(%*[["SELECT run_id, ordinal, attempt, image, artifacts, logs, volume FROM step_drains WHERE profile_id = ? AND state = 'pending' AND next_at <= ? ORDER BY created_at LIMIT ?",
     profileId, now * 1000, maxOrders]])
   let vals = r["results"][0]{"values"}
