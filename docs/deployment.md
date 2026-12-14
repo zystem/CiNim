@@ -106,6 +106,8 @@ another one (the core must then be built with `-d:ssl`, see settings.md).
 
 ## Your own database or log nodes
 
+**Two databases.** The shard's rqlite is reached by the core and by its own nodes only (`rqliteAccess`, `templates/rqlite-networkpolicy.yaml`; `rqliteAccess.extraFrom` adds a tool of yours, `rqliteAccess.enabled=false` leaves it open as the subchart made it), and the storage service's rqlite (`storage-rqlite`, the chart `cinim-storage`) by the service only, so neither can reach the other's. **Upgrading a shard whose storage service still uses the shard's rqlite cuts the service off from its database:** move the service first (`docs/database.md` section 10, a tool that is not built yet), or set `rqliteAccess.enabled=false` until it has moved. `tests/unit/tcharts.nim` renders both charts and works out who may reach what.
+
 `rqlite.enabled=false` and `logs.enabled=false` turn the subcharts off; `rqliteUrl`, `logs.victoriaLogsUrls` (in the order of vlagent's
 remoteWrite list) and `logs.vlagentUrl` then point at what you run. Production runs two independent VictoriaLogs nodes (DAT-010).
 

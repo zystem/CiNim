@@ -29,9 +29,9 @@
       "datasourceTemplate": "docker"
     },
     {
-      "description": "The image of the rqlite nodes of the shard chart (deploy/charts/cinim-shard/values.yaml: `# renovate: datasource=docker depName=...` and the next line `tag: \"version@digest\"`)",
+      "description": "The image of the rqlite nodes of the shard chart and of the storage chart (deploy/charts/cinim-shard/values.yaml and cinim-storage/values.yaml: `# renovate: datasource=docker depName=...` and the next line `tag: \"version@digest\"`)",
       "customType": "regex",
-      "managerFilePatterns": ["/^deploy\\/charts\\/cinim-shard\\/values\\.yaml$/"],
+      "managerFilePatterns": ["/^deploy\\/charts\\/cinim-(shard|storage)\\/values\\.yaml$/"],
       "matchStrings": ["#\\s*renovate:\\s*datasource=(?<datasource>[a-z-]+)\\s+depName=(?<depName>\\S+)\\s*\\n\\s*tag:\\s*\"(?<currentValue>[^@\"\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)\""]
     },
     {
@@ -44,7 +44,7 @@
   ],
   "packageRules": [
     {
-      "description": "rqlite is one version in the tests and in the chart: the processes of the pipeline (RQLITE_VERSION of tools/image/Dockerfile.test), the containers of a workstation (tools/test/run.sh) and the nodes of the shard chart (cinim-shard/values.yaml). One pull request for all.",
+      "description": "rqlite is one version in the tests and in the chart: the processes of the pipeline (RQLITE_VERSION of tools/image/Dockerfile.test), the containers of a workstation (tools/test/run.sh) and the nodes of the shard chart and of the storage chart (cinim-shard/values.yaml, cinim-storage/values.yaml). One pull request for all.",
       "matchDepNames": ["rqlite/rqlite"],
       "groupName": "rqlite of the tests"
     },

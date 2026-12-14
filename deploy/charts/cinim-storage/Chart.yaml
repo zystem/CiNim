@@ -10,3 +10,9 @@ dependencies:
   - name: blobgate
     version: 0.18.0
     repository: oci://ghcr.io/zystem/charts
+  # The storage service's own database (docs/database.md, section 10): a cluster of its own, so that its writes, elections, snapshots and restores are not the core's. The official chart again, with
+  # the names of its own (`rqlite.nameOverride` and `fullnameOverride` in values.yaml: its labels must not be the service's). Its archive is kept in charts/ like blobgate's.
+  - name: rqlite
+    version: 2.0.0
+    repository: https://rqlite.github.io/helm-charts
+    condition: rqlite.enabled

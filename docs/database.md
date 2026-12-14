@@ -428,10 +428,11 @@ Temporal does so: a base `schema.sql` and migrations by version [external]. The 
 
 **What it costs** [estimate]: three more Pods of rqlite (about 33 MiB of memory in total for three nodes by the measurement of A.2, at idle; the CPU request 1 of the subchart default is for each node) and one more volume. For a small installation of NFR-012 (8 vCPU / 10 GiB, one rqlite node) the second rqlite is one more Pod with the smallest requests. The chart needs a mode "one rqlite node for each" for it.
 
-**What changes in the charts** (separate work after approval):
-- `cinim-storage` gets a rqlite subchart of its own (the same `rqlite` chart, with a `fullnameOverride`, for example `storage-rqlite`). `blobgate.rqliteUrl` points to it and not to `http://rqlite` of the shard. This field is set in `deploy/charts/cinim-storage/values.yaml` now.
-- Network policy: blobgate cannot reach the rqlite of the shard, and the core cannot reach the rqlite of blobgate. The core reaches blobgate by its port.
-- The version of rqlite and the pin of its image are the same for both (one Renovate group), so the tests run on one version.
+**What changes in the charts. Built (stage 5, part 2, branch `storage-rqlite`, 2026-12-14):**
+- `cinim-storage` has the rqlite chart as a dependency (`Chart.yaml`, its archive in `charts/` like blobgate's), under the names `storage-rqlite` (`nameOverride` too: the chart names the pods by the release, so without it they would carry the service's own labels). `blobgate.rqliteUrl` is `http://storage-rqlite`, and the chart refuses `http://rqlite` (the shard's), and an address that is not the database it installs unless `rqlite.enabled` is `false`. The same image by digest as the shard's, the same flags (`-fk=true`, the daily VACUUM, 60 s to stop); smaller requests (200m CPU, 256Mi) and a volume of 5Gi; `rqlite.replicaCount: 1` is the small installation (one more Pod).
+- The policies: the service reaches port 4001 of `storage-rqlite` and nothing else does, the nodes reach each other on 4001 and 4002 (`templates/networkpolicy.yaml`). The shard chart's own policy (`templates/rqlite-networkpolicy.yaml`, `rqliteAccess`) lets the core and the nodes reach the shard's rqlite and nothing else: the subchart's policy opens port 4001 to every Pod, and policies add up, so it is off in both charts and replaced.
+- `tests/unit/tcharts.nim` (with `tests/support/chartcheck.py`) renders both charts, works out from the labels and the policies who may reach port 4001 and 4002 of each rqlite, and checks each rule against a chart made to break it. It needs `helm`, `python3` and PyYAML, so it runs on the workstation; elsewhere it says it did not run (`CINIM_REQUIRE_HELM=1` fails instead). **Not run:** the charts in a cluster, a CNI that enforces the policies (the rules are read from the manifests), blobgate against the new database, a network test of the policies. Not built: the metrics and the alerts of the second database (blobgate's own `/metrics` is the way, `blobgate.config.metricsPort`), and the move of the data below.
+- The version of rqlite and the pin of its image are the same for both (one Renovate group, and `tests/unit/trepository.nim` compares the chart of the shard, the chart of the storage, the tests and the image of the tests).
 - The chart `cinim-shard` with `storage.url` pointing to an outside blobgate (several shards on one blobgate) goes on working.
 
 **What is needed for the move of the TESTING cluster.** Today the tables `storage_*` lie in the database of the shard with the tables of the core. The move is by steps, with a one-off tool:
@@ -484,7 +485,7 @@ The stages go in order, and each ends with green tests and this document brought
    - **Not run:** a core with a real blobgate in a cluster, an archive of megabytes (the multipart path is tested against a store in memory), the pipeline's Pod, a sanitizer run.
 5. **Operation and the split of rqlite** (decided by the owner on 2026-12-14: three pull requests, checked with `helm template`, lint and a real rqlite in Docker, not in the TESTING cluster):
    1. **Built (branch `operations-rqlite`): rqlite 10.9.1 in the chart, the handover of the leadership, the daily VACUUM, monitoring and alerts** (section 9: what was found and measured).
-   2. Not built: a rqlite of its own for `cinim-storage` (section 10), with the network policies.
+   2. **Built (branch `storage-rqlite`): a rqlite of its own for `cinim-storage` with the network policies** (section 10; the move of the data of a running shard is the tool of stage 9, not built).
    3. Not built: the backup (blobgate by default, configurable) and the check of restoring.
 6. **The state of a login in memory** (section 5.2).
 7. **Load on a small cluster:** a profile like the work of the TESTING cluster, and a step towards the ceiling; the Raft operations, p95, the size of the database and the snapshot are measured. The decision whether the options are needed:

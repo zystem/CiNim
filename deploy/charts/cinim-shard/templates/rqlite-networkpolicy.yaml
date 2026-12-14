@@ -1,0 +1,34 @@
+{{- if and .Values.rqlite.enabled .Values.rqliteAccess.enabled }}
+# Who may reach the shard's rqlite (docs/database.md, section 10): the core, and the nodes of the cluster themselves. The storage service has a database of its own (the chart cinim-storage) and
+# must not reach this one, nor the core that one. The policy of the rqlite subchart is off (`rqlite.networkPolicy.enabled: false`): it opens port 4001 to every Pod, and the policies add up, so it
+# could not be narrowed from here. The labels are the subchart's (`rqlite.name` is the release name unless `rqlite.nameOverride` says otherwise, `instance` the release name).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rqlite-access
+  namespace: {{ include "cinim-shard.ns" . }}
+  labels:
+    {{- include "cinim-shard.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ default .Release.Name .Values.rqlite.nameOverride }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: cinim-core}}
+        {{- with .Values.rqliteAccess.extraFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 4001}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ default .Release.Name .Values.rqlite.nameOverride }}
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - {protocol: TCP, port: 4001}
+        - {protocol: TCP, port: 4002}
+{{- end }}
