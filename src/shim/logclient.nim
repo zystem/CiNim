@@ -44,7 +44,7 @@ var
   delivered, dropped: Atomic[int]
 
 func podName(runId: string; seq, attempt: uint32): string =
-  ## must equal jobcontroller's podName() - it is the VictoriaLogs `job` label and log_streams.index_name
+  ## must equal jobcontroller's podName() - it is the VictoriaLogs `job` label and step_attempts.log_index
   runId.replace("_", "-") & "-" & $seq & "-" & $attempt
 
 # ------------------------------------------------------------------ sender thread

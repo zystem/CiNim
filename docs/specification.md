@@ -974,38 +974,17 @@ These tables belong to each shard like all the others; there is no global databa
 
 ## 8.2 Shard data
 
-| **Table** | **Key fields** | **Key/index** |
-|:---|:---|:---|
-| organizations | id, tenant_id, slug, name, state (active, disabled), settings, plan, network_egress, network_ingress (the network mode asked for at creation, SHD-009; empty is the shard's default), disabled_at (the unix time of the switch-off, from which the retention runs, SHD-008), created_at | slug |
-| controller_credentials | namespace, generation, confirmed, bootstrap_expires_at (the identity of the job controller of a namespace, IAM-003: a generation, never a secret) | namespace |
-| groups | id, tenant_id, parent_id, slug, path (the slugs from the top joined by '/'), depth (1..8), created_at (built: core/groups.nim) | tenant_id and path (unique), parent_id |
-| repositories | id, project_id, provider, external_id, url, default_branch | provider, external_id |
-| pipeline_definitions | id, project_id, repository_id, path, enabled | repository_id, path |
-| pipeline_bundles | id, definition_id, commit_sha, source, module_digests, api_version, runtime_version, digest | definition_id, digest |
-| artifacts | id, tenant_id, run_id, step_ordinal, path, s3_key, size, sha256, state (uploading, stored), created_at | run_id, path (unique) |
-| triggers | id, tenant_id, name, kind, schedule, secret_hash, group_id, script, params, concurrency, enabled, created_at, last_fired_at, last_run_id, last_result | tenant_id, name (unique) |
-| runs | id, group_id, bundle_id, trigger_id, parent_run_id, state, actor_id, params (launch parameters, at most 4 KiB), version, timestamps | project_id, created_at |
-| run_journal | run_id, seq, kind, fingerprint, payload, result, created_at | run_id, seq |
-| jobs | id, run_id, key, state, profile_id, attempt, version | run_id, key, attempt |
-| steps | id, run_id, job_id, ordinal, type, state, wait_reason, priority, profile_id, profile (the profile the script asked for: empty or `build`), image, command, opts (the canonical JSON of the Lua step options), controller_id, pod_name, exit_code, termination (the reason the attempt ended), pod_reason and pod_message (what Kubernetes said about the end of the Pod, RUN-017), attempt, not_before, claimed_at, shim_n, shim_phase, shim_json, shim_seen_at, shim_source (the shim's last known state, D-30), version, timestamps | run_id, ordinal; state, profile_id, priority |
-| execution_profiles | id, tenant_id, name, namespace, node_selector, runtime_class, resources, storage_class, network_class, trust_level, max_parallel, infra_retries, log_max_bytes, log_spool_bytes, log_hold_timeout, liveness_timeout (D-34) | tenant_id, name |
-| job_controllers | id, tenant_id, namespace, identity, state, version | identity |
-| run_storage | run_id, pvc_name, size, storage_class, state, retention_until | run_id |
-| log_streams | job_id, step_id, attempt, index_name, line_count, state (open, closed, abandoned), closed_at | job_id, step_id, attempt |
-| log_nodes | id, url, state (up, catching_up, down, needs_restore), version | id |
-| backups | id, target (state, logs, audit), node_id, object_key, stream_offset, sha256, size, state (running, uploaded, verified, bad, failed), verified_at, created_at | target, created_at |
-| backup_policies | target, enabled, interval, retention, verify_interval, updated_by, updated_at | target |
-| leases | scope, owner, token, expires_at | scope |
-| artifacts | id, run_id, job_id, object_key, digest, size, retention | object_key |
-| environments | id, project_id, name, tier, protection, lock_version | project_id, name |
-| deployments | id, environment_id, run_id, artifact_digest, state | environment_id, created_at |
-| credentials | id, scope, provider, encrypted_ref, metadata, version | scope, name |
-| variables | (built as `shard_variables`, `org_variables` and `group_variables`, core/orgvars.nim) id, scope (shard, organization, group), scope_id, name, kind (plain, secret), value (plain only), credential_id (secret only), declaration (type, required, choices, pattern, max_length), version, updated_by, updated_at | scope, scope_id, name |
-| outbox | id, topic, payload, created_at, delivered_at | delivered_at, id |
-| audit_events | id, tenant_id, actor, action, resource, before, after, ip, time, prev_hash, hash | tenant_id, time, id |
-| audit_anchors | id, chain, from_seq, to_seq, head_hash, created_at, exported_at | chain, to_seq |
+The tables of a shard are those of schema v1 (`src/core/schemav1.nim`). The reference, with the owner, the class and the term of keeping of each table, is section 5.10 of [database.md](database.md); `tests/unit/tschemav1.nim` fails when a table has no row there, so this section does not list them again, and the two cannot disagree. By what they hold:
 
-The table `log_streams` holds only the metadata of a stream (tenant, the job's stream in VictoriaLogs, the number of lines, the state); the contents of logs never reach rqlite, and the line counter is updated when the stream is closed. Every attempt of a step has its own stream; the stream of an attempt that was lost is marked `abandoned`. SQLite does not support partitioning, so hot tables are kept small: finished runs together with their journal move to an S3 archive (Protobuf) after `hot_retention` (14 days by default) and a pointer row stays in rqlite; `audit_events` (the store `rqlite`, AUD-001) is rotated by tables per month and exported to WORM/SIEM; with the store `victorialogs` only `audit_anchors` stays in rqlite. Identifiers are stored as TEXT (D-66). Secret material is not stored in these tables: credentials contains only envelope-encrypted ciphertext or an external reference; the `outputs` of steps (at most 4 KiB per step) are not meant for secrets (STO-004). The environment of a step and the env file are not stored in these tables (VAR-002, STO-003).
+- **Configuration:** `organizations`, `groups`, `group_policy`, `variables`, `secrets`, `org_keys`, `vault_meta`, `registries`, `deploy_profiles`, `execution_profiles`, `triggers`, `webhooks`, `audit_sinks`, `org_storage`, `org_retention`, `controller_credentials`.
+- **Access:** `users`, `roles`, `role_permissions`, `role_bindings`, `api_tokens`, `teams`, `team_members`, `ldap_servers`, `ldap_group_map`, `oidc_providers`, `oidc_group_map`, `user_mfa`, `webauthn_credentials`, `vcs_identities`.
+- **Runs:** `runs`, `run_live`, `run_journal`, `jobs`, `steps`, `step_attempts` (every attempt of a step, with the Pod, the exit code and the line count of its log), `bundles`, `run_approvals`, `run_locks`, `lock_waiters`, `step_drains`, and the holds `run_holds` and `scope_holds`.
+- **Content:** `artifacts`, `caches`, `held_logs`.
+- **Events:** `outbox` (webhooks and the rest of what is told to others), `audit_events` (a chain of hashes, AUD-001..004), `audit_anchors`, `restore_drills`.
+
+**Named here before and not in schema v1:** `repositories`, `pipeline_definitions`, `pipeline_bundles` (a script and its digests are in `bundles`), `run_storage`, `log_streams` (`step_attempts`), `log_nodes`, `backups` and `backup_policies` (the backup of rqlite is made by rqlite itself, [database.md](database.md) section 9), `leases` and `job_controllers` (`run_live` and the memory of the core), `environments`, `deployments`, `credentials` (`secrets` and `org_keys`). The ones that no code needs are gone; the others are designs that have no table until somebody builds them.
+
+The log of a step never reaches rqlite: `step_attempts.log_index` names the stream of the attempt in VictoriaLogs and `line_count` says how many lines it has, written when the attempt ends. Every attempt has its own stream. SQLite does not support partitioning, so hot tables are kept small: a finished run with its journal, steps and attempts is exported to an object after `archive_after_days` (7 by default) and deleted from rqlite in batches ([archive.md](archive.md)); `audit_events` keeps 90 days, and only what an exported anchor covers. Identifiers are stored as TEXT (D-66) and times as milliseconds. Secret material is not stored in these tables: it is envelope-encrypted ciphertext, or the digest of a secret that is shown once.
 
 # 9 API and events
 

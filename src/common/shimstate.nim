@@ -2,7 +2,7 @@
 ## must never disagree:
 ##   1. the Pod log - one `CICD-SHIM {...}` line per transition (shimlog.nim writes, the job-controller reads);
 ##   2. the channel to the core - the same state in LogBatch.status (heartbeat) and in StepReport (shim -> core);
-##   3. rqlite - steps.shim_n / shim_phase / shim_json, and steps.state derived from it.
+##   3. the core - the state in its memory (core/shimmem.nim), and in rqlite the last event and phase (`step_attempts.shim_last_event`, `shim_last_phase`) with `steps.state` derived from it.
 ## All three carry the same `ShimState`, numbered by the event that produced it (`n`, +1 per event). A reader that sees a
 ## state with a higher `n` than it knows replaces its picture; a lower or equal `n` is old news and ignored - so the sources
 ## can arrive in any order, through any path, repeated, and still converge. This module is std-only: the event table, the
