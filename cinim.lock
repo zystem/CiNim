@@ -183,8 +183,8 @@
       }
     },
     "nimgrpc": {
-      "version": "0.10.0",
-      "vcsRevision": "125a02e38da0ef2d61487d099bf2643038f56f3c",
+      "version": "0.10.1",
+      "vcsRevision": "dc275a21a438274d047cb4bc4e25ebb2ca255211",
       "url": "https://github.com/zystem/nimgrpc",
       "downloadMethod": "git",
       "dependencies": [
@@ -194,7 +194,7 @@
         "chronos"
       ],
       "checksums": {
-        "sha1": "6e8d53e5eec57eb4c87ccf8cda1691f39398f5f8"
+        "sha1": "a1180b65b9f36ed81acda391e2e69c4db8a75fcb"
       }
     },
     "faststreams": {

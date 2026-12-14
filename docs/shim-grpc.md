@@ -41,7 +41,7 @@ Limits of the core's servers (nimgrpc 0.9.0, 2026-11-29): the core sets none of 
 
 Not measured: a shard near any of these limits. The 256 MiB are for each of the ports, so together they are more than the 512 MiB the chart gives the core.
 
-Build: nimgrpc is a nimble package (`requires "nimgrpc >= 0.10.0"` in `cinim.nimble`; the repository is `zystem/nimgrpc`, the modules are `nimgrpc`: `import nimgrpc`; version 0.10.0 is used since 2026-12-12). It needs a
+Build: nimgrpc is a nimble package (`requires "nimgrpc >= 0.10.0"` in `cinim.nimble`; the repository is `zystem/nimgrpc`, the modules are `nimgrpc`: `import nimgrpc`; version 0.10.1 is used since 2026-12-14, 0.10.0 from 2026-12-12 to then). It needs a
 static nghttp2 1.61 or later, which it looks for in `/opt/nghttp2` (`include/` and `lib/libnghttp2.a`; `-d:nghttp2Prefix=<dir>`, or `NGHTTP2_PREFIX` for `config.nims`, names another place), zlib, and the Nim
 package `bearssl` that nimble brings. `tools/image/Dockerfile.deps` (and `Dockerfile.test`, `tools/soak/Dockerfile`, `tools/shim/build_static.sh`) build nghttp2 1.71.0. The shim, the conductor and the controller no longer need libzmq, libsodium or a C++ toolchain;
 libsodium stays in the core and the storage module (the sealing of the secrets), at `/opt/sodium`.
