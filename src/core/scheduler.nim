@@ -12,7 +12,7 @@ import protobuf_serialization/files/type_generator
 import common/[rqlite, states, shimstate, memstats, ctrlauth, luaapi, conductorplan, stepenv, scriptsource, bytestr]
 import ctrlpresence, logwindow, keptpods, stepsecrets, registries, deployprofiles, projectpolicy, runparams, objectstore, runstorage, ctrlconfig
 import std/options
-import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, hubmetrics, bundles, shimmem, archive
+import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, hubmetrics, bundles, shimmem, archive, rqmonitor
 
 import ../../build/nimproto/protos     # the types of the messages, made once by tools/proto/nim_flatten.sh (the macro import_proto3 took 7 s in every compile)
 export protos
@@ -529,6 +529,9 @@ proc renderCoreMetrics*(co: Core): string =
     result.add archiveMetrics(c.overdueRuns(getTime().toUnix(), shardTerms()))        # docs/database.md, 5.5: the alert on runs that were not exported
   except CatchableError:
     discard                       # rqlite unreachable: the component metric already says so
+  # docs/database.md, section 9: rqlite has no Prometheus endpoint, so the core reads its nodes (core/rqmonitor.nim); asked after the query above, whose failure must not hide it
+  try: result.add renderRqliteMetrics(co.rqliteUrl)
+  except CatchableError: discard
 
 # ------------------------------------------------------------------ ControllerAttach (job-controller <-> core)
 

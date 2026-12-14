@@ -365,8 +365,21 @@ suite "CLAUDE.md rules: the repository keeps them":
         if f == "tests/unit/trepository.nim" or not patterns.anyIt(f.contains(it)): continue
         for ms in m["matchStrings"]: found += readFile(root() / f).findAll(re(ms.getStr, {reMultiLine})).len
       check found > 0
-      if m["matchStrings"][0].getStr.contains("renovate:"): matched = found
+      if m["matchStrings"][0].getStr.contains("renovate:"): matched += found
     check annotated > 0 and matched == annotated
+  test "rqlite is one version, with one digest, in the chart of the shard, in the tests of a workstation and in the image of the tests (docs/database.md, section 9)":
+    let run = readFile(root() / "tools/test/run.sh")
+    let chart = readFile(root() / "deploy/charts/cinim-shard/values.yaml")
+    let dockerfile = readFile(root() / "tools/image/Dockerfile.test")
+    var pin, tag, version: array[2, string]
+    check run.find(re"rqimage=rqlite/rqlite:([0-9.]+)@(sha256:[a-f0-9]{64})", pin) >= 0
+    check chart.find(re("tag: \"([0-9.]+)@(sha256:[a-f0-9]{64})\""), tag) >= 0
+    check dockerfile.find(re"ARG RQLITE_VERSION=([0-9.]+)", version) >= 0
+    check tag == pin
+    check version[0] == pin[0]
+    # 10.0.0 to 10.6.6 sent a forwarded write again by itself (rqlite/rqlite#3000): 10.7.0 or later
+    let parts = pin[0].split('.').mapIt(parseInt(it))
+    check parts[0] > 10 or (parts[0] == 10 and parts[1] >= 7)
   test "no archive is unpacked unchecked, and the sums of one archive are the same in every file that names it":
     check scan(uncheckedDownload, files) == newSeq[string]()
     check scan(unpinnedSource, files) == newSeq[string]()
