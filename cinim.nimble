@@ -26,7 +26,7 @@ requires "nimgrpc >= 0.10.0"
 # The client of the Kubernetes API (github.com/zystem/nim-kubeclient): the job controller (src/jobcontroller/k8s.nim) and the core (src/core/kubeapi.nim) use it, in place of the C client and of the core's own copy.
 # 0.2.0 has `replace`, the log of a Pod, `remove` with a grace period and the `reason` of a Status, which the controller needs; 0.2.1 destroys the TLS context of a client with it and turns
 # the IndexDefect of a cut-short answer into a failed call (before it, the platform had a transport of its own for both). 0.3.0 (2026-12-10) speaks TLS with BearSSL (`bearssl_tls`, compiled in: no
-# OpenSSL for the Kubernetes API) and has its own HTTP/1.1 transport; it needs the same `bearssl_tls` commit as nimgrpc 0.10.0 (one program cannot hold two commits of one package), so the two move together.
+# OpenSSL for the Kubernetes API) and has its own HTTP/1.1 transport; it needs the same `bearssl_tls` commit as nimgrpc 0.10.0 and 0.10.1 (one program cannot hold two commits of one package), so the two move together.
 requires "kubeclient == 0.3.0"
 
 import std/os
