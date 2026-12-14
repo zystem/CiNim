@@ -39,7 +39,7 @@ proc newClient(cfg: TransitConfig): Client =
   let proxy = if cfg.proxy.len > 0: newProxy(cfg.proxy) else: nil
   when defined(ssl):
     if cfg.url.startsWith("https://"):
-      var client = Client(tls: newTlsContext(verifyMode = CVerify_Peer, caFile = cfg.ca, certFile = cfg.cert, keyFile = cfg.key))
+      var client = Client(tls: newTlsContext(verifyMode = CVerify_Peer, caFile = cfg.ca, certFile = cfg.cert, keyFile = cfg.key, alpn = ["http/1.1"]))      # hsmgate refuses a handshake with no ALPN protocol (PR 167)
       client.http = newHttpClient(timeout = timeout, sslContext = client.tls.sslContext, proxy = proxy)
       return client
   else:
