@@ -105,7 +105,8 @@ GET  /api/v1/organizations/{slug}/holds                 the runs under a hold, w
 
 * A hold needs a reason (at most 1000 characters). `GET /api/v1/runs/{id}` shows `hold: {reason, placed_by, placed_at}`. Placing and releasing are in the audit (`run.hold`, `run.release`). A run that is still going may be held; the hold takes effect when it ends.
 * While it stands: the sweep of the artifacts does not take the run's artifacts, whatever their age; the core does not tell the controller to delete the run's volume (STO-006); and the organisation is **not deleted for good** (`DELETE /api/v1/organizations/{slug}?purge=true` answers `409 legal_hold`, and the reconciliation does not purge a switched-off organisation at the end of its retention; it says so in its report) until every hold is released.
-* **Not covered:** the journal (nothing deletes it), and the caches (they are not a run's; a cache is a convenience that can be made again).
+* **The journal and the archive of the run** are kept while the hold stands: the run is exported like any other, but neither its row nor its archive object is deleted at the end of its term (`docs/archive.md`).
+* **Not covered:** the caches (they are not a run's; a cache is a convenience that can be made again).
 * **The log is not covered yet.** The log store drops whole days by its own period, so a hold does not keep the log of a held run. A copy of the log of held runs into the object store is written and tested (`core/heldlogs.nim`) but not switched on, and not offered by the API: the owner put it off until after the UI. Known gaps to close first: a pass copies too few steps for a big organisation, a log store that does not answer yields an empty copy marked incomplete, and only the newest attempt of a step is copied.
 
 ### A hold on a group or on the organisation

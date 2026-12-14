@@ -46,7 +46,7 @@ func objectKey*(tenant, runId, path: string): string = tenant & "/" & runId & "/
 # ------------------------------------------------------------------ the stores
 
 const
-  purposes* = ["artifacts", "caches", "held_logs", "audit"]    ## what an organisation may choose a store for (D-59, docs/storage-module.md)
+  purposes* = ["artifacts", "caches", "held_logs", "audit", "history"]    ## what an organisation may choose a store for (D-59, docs/storage-module.md)
 
 func validPurpose*(purpose: string): bool = purpose in purposes
 

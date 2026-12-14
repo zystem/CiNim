@@ -9,7 +9,7 @@
 import std/[json, os, strutils, uri, times, atomics, tables, httpclient, options, sets]
 import ../common/httpsrv
 import ../common/scriptsource
-import oidc, mfa, webauthn, vcsapprove, accesscode, auditexport, prstatus, webhooks, approvals, teams, ldapauth, registries, deployprofiles, projectpolicy, audit, joblocks, orgvars, pwcheck, runlist, runrequest, runstorage, scheduler, loggate, logcircuit, retrypolicy, schema, orgrules, routerclient, kubeapi, orgprovision, orgreconcile, logwindow, keptpods, apiauth, stepsecrets, secretvault, vaultsetup, runparams, triggers, objectstore, groups, holds, cachestore, varaudit, preflight
+import archive, oidc, mfa, webauthn, vcsapprove, accesscode, auditexport, prstatus, webhooks, approvals, teams, ldapauth, registries, deployprofiles, projectpolicy, audit, joblocks, orgvars, pwcheck, runlist, runrequest, runstorage, scheduler, loggate, logcircuit, retrypolicy, schema, orgrules, routerclient, kubeapi, orgprovision, orgreconcile, logwindow, keptpods, apiauth, stepsecrets, secretvault, vaultsetup, runparams, triggers, objectstore, groups, holds, cachestore, varaudit, preflight
 import ../common/luaapi
 import ../common/rqlite
 import ../common/dbready
@@ -1355,6 +1355,62 @@ proc serveRegistries(path: string; who: Principal): bool =
       problem(Http405, "method_not_allowed", "GET, PUT, DELETE")
   return true
 
+proc serveRetention(path: string; who: Principal): bool =
+  ## path.startsWith("/api/v1/organizations/") and "/retention" in path
+  # docs/database.md, 5.5: the terms of keeping the runs of an organisation (retention.read; retention.write for changing them; the gate has checked the permission for this organisation)
+  #   GET /organizations/{slug}/retention      PUT /organizations/{slug}/retention
+  #   PUT {"archive_after_days": 3, "run_retention_days": 30, "confirm": true}: 0 is the value of the shard; a value above the shard's is refused; a field that is left out keeps its value.
+  #   A term that would delete runs that the terms in force keep is not set until the caller says "confirm": true; the answer without it says how many runs and archives it would delete (and cannot be undone).
+  let partsT = path["/api/v1/organizations/".len .. ^1].split('/')
+  if partsT.len != 2 or partsT[1] != "retention":
+    problem(Http404, "not_found", "no such route")
+    return true
+  let slugT = partsT[0]
+  var tc = newRq(coreRef.rqliteUrl)
+  let orgT = tc.organizationRow(slugT)
+  if orgT.id.len == 0:
+    problem(Http404, "organization_not_found", "this shard has no organisation " & slugT)
+    return true
+  let shard = shardTerms()
+  let nowT = getTime().toUnix()
+  let cur = tc.orgTerms(orgT.id, shard)
+  proc view(o: OrgTerms): JsonNode =
+    %*{"organization": slugT, "shard": {"archive_after_days": shard.archiveAfterDays, "run_retention_days": shard.runRetentionDays},
+       "own": {"archive_after_days": o.own.archiveAfterDays, "run_retention_days": o.own.runRetentionDays},
+       "effective": {"archive_after_days": o.effective.archiveAfterDays, "run_retention_days": o.effective.runRetentionDays}}
+  case getMethod()
+  of "GET": jsonOk(Http200, cur.view)
+  of "PUT":
+    let tj = try: parseJson(getBody()) except JsonParsingError: nil
+    if tj == nil or tj.kind != JObject:
+      problem(Http400, "invalid_request", "a JSON object with archive_after_days and/or run_retention_days is required")
+      return true
+    var newArchive = cur.own.archiveAfterDays
+    var newRetention = cur.own.runRetentionDays
+    for (k, target) in [("archive_after_days", addr newArchive), ("run_retention_days", addr newRetention)]:
+      if tj.hasKey(k):
+        if tj[k].kind != JInt:
+          problem(Http400, "invalid_request", k & " is a number of days")
+          return true
+        target[] = tj[k].getBiggestInt
+    let plan = tc.planTerms(orgT.id, nowT, shard, newArchive, newRetention)
+    if plan.problem.len > 0:
+      problem(Http400, "invalid_term", plan.problem)
+      return true
+    if plan.needsConfirm and not (tj{"confirm"}.getBool):
+      reply(Http409, $(%*{"type": "about:blank", "status": 409, "code": "confirmation_required",
+        "detail": "these terms would delete " & $(plan.after.toDelete - plan.before.toDelete) & " more runs (" & $plan.after.archives & " archives among the " & $plan.after.toDelete & " it would delete in all) that the terms in force keep; this cannot be undone: send \"confirm\": true to set them",
+        "would_delete_runs": plan.after.toDelete, "would_delete_archives": plan.after.archives, "deleted_by_the_terms_in_force": plan.before.toDelete}), ["Content-Type: application/problem+json"])
+      return true
+    tc.setOrgTerms(orgT.id, newArchive, newRetention, actorOf(who), nowT)
+    tc.record(nowT, actorOf(who), "retention.set", slugT, "ok", "archive_after_days " & $cur.own.archiveAfterDays & " -> " & $newArchive & ", run_retention_days " & $cur.own.runRetentionDays & " -> " & $newRetention)
+    var res = tc.orgTerms(orgT.id, shard).view
+    res["would_delete_runs"] = %plan.after.toDelete
+    res["would_delete_archives"] = %plan.after.archives
+    jsonOk(Http200, res)
+  else: problem(Http405, "method_not_allowed", "GET, PUT")
+  return true
+
 proc serveDeployProfiles(path: string; who: Principal): bool =
   ## path.startsWith("/api/v1/organizations/") and "/deploy-profiles" in path
   # D-115: the deploy profiles of an organisation (deploy_profile.read; deploy_profile.write for adding, changing and removing; the gate has checked the permission for this organisation)
@@ -2337,6 +2393,11 @@ proc serveOrganization(path: string; uri: string; qpos: int): bool =
                         "detail": r.error, "done": stepsJson(r)}), ["Content-Type: application/problem+json"])
     return true
   if doPurge:
+    # docs/database.md, 5.5: the runs of the organisation and their archives in the store of the history go with it; if a store does not answer the organisation stays and the call is made again
+    let gone = c.purgeTenantRuns(newStoreSet(), c.organizationRow(slug).id)
+    if gone.failed > 0:
+      problem(Http502, "history_purge_failed", $gone.failed & " runs of this organisation could not be deleted with their archives (the store of the history does not answer); the organisation is still there, try again")
+      return true
     c.deleteCredentialRow(namespaceName(orgPrefix, orgShard, slug))
     forgetKept(namespaceName(orgPrefix, orgShard, slug))
     c.deleteOrganization(slug)
@@ -2704,6 +2765,7 @@ proc runRetry(who: Principal; rest: string): bool =
   of roNotRetryable: problem(Http409, "run_not_retryable", "only a run that ended FAILED, INFRASTRUCTURE_ERROR or TIMED_OUT can be run again (this one is " & done.state & ")")
   of roNothingToRetry: problem(Http409, "nothing_to_retry", "no step of this run failed: the script itself ended it, and running it again would end it the same way")
   of roVolumeGone: problem(Http409, "volume_gone", "the volume of this run is gone: start a new run")
+  of roArchived: problem(Http409, "run_archived", "this run was archived (its steps and its journal are in the store of the history, not in the database): start a new run")
   of roRetried:
     rc.record(getTime().toUnix(), actorOf(who), "run.retry", runId, "ok", "steps " & $done.steps)
     jsonOk(Http200, %*{"id": runId, "state": done.state, "retried_steps": done.steps})
@@ -2909,6 +2971,8 @@ proc onRequest() {.raises: [], gcsafe.} =
         if serveTeams(path, who): return
       if path.startsWith("/api/v1/organizations/") and "/registries" in path:
         if serveRegistries(path, who): return
+      if path.startsWith("/api/v1/organizations/") and path.endsWith("/retention"):
+        if serveRetention(path, who): return
       if path.startsWith("/api/v1/organizations/") and "/deploy-profiles" in path:
         if serveDeployProfiles(path, who): return
       if path.startsWith("/api/v1/organizations/") and "/ldap" in path:

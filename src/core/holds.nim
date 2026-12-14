@@ -2,7 +2,7 @@
 ## take its artifacts, the core does not tell the controller to delete its volume (core/runstorage.nim), and an organisation that has such a run is not deleted for good (the
 ## reconciliation and `DELETE /api/v1/organizations/{slug}?purge=true` refuse). A hold names a reason and who placed it, is placed and released by `rw` and `admin`, and is in
 ## the audit. It does not stop a run, and a run that is still going may be held (the hold takes effect when it ends). What is not covered: the logs, whose retention is the
-## log store's own (there is no deletion of one run's log yet), and the journal (nothing deletes it).
+## log store's own (there is no deletion of one run's log yet), The run itself, its journal and its archive (core/archive.nim, docs/archive.md) are kept for as long as the hold stands, whatever the term.
 ##
 ## A hold can also be on a **group** or on the **organisation** (`scope_holds`, group_id '' is the organisation): it covers every run in the group and in the groups below it, or every
 ## run of the organisation, those that exist and those that will be made while it stands. It is a standing condition the sweeps look at (`heldRunSql`), not a mark on each run.

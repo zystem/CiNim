@@ -95,6 +95,9 @@ The endpoint can be turned off in Helm (`metrics.enabled: false`, on by default;
 | `cinim_steps{state}`, `cinim_runs{state}` | number of steps and runs by state |
 | `cinim_unread_pods{namespace}` | finished step Pods kept 14 days because core could not read their result or log (an alert in `GET /api/v1/alerts`) |
 | `cinim_launch_gate_open` | 1 if the launch gate is open (RUN-015) |
+| `cinim_archive_overdue_runs` | finished runs that were not written to the store of the history more than a day after their term (`archive_after_days`): the store does not answer, the organisation has none, or the chain of a journal does not check. **An alert: a value above 0 for more than an hour** (`docs/archive.md`, "What to do") |
+| `cinim_archive_exported_total`, `cinim_archive_export_failed_total`, `cinim_archive_chain_broken_total` | counters since the core started: runs written to the store; exports that did not end (the store did not answer, or the object did not read back); runs not exported because the chain of their journal does not check |
+| `cinim_runs_deleted_total`, `cinim_archives_deleted_total` | counters since the core started: runs deleted at the end of their term, and the archive objects among them |
 | `cinim_inflight_steps` | steps whose shim is currently reporting |
 | `cinim_inflight_<name>_sum` / `_max` | over the steps in flight: `cpu_throttled_seconds`, `memory_bytes`, `memory_peak_bytes`, `process_rss_bytes`, `pids`, `io_read_bytes`... |
 | `cinim_finished_steps_total`, `cinim_step_cpu_seconds_total`, `cinim_step_oom_kills_total` | counters over finished steps |

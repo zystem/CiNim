@@ -12,7 +12,7 @@ import protobuf_serialization/files/type_generator
 import common/[rqlite, states, shimstate, memstats, ctrlauth, luaapi, conductorplan, stepenv, scriptsource, bytestr]
 import ctrlpresence, logwindow, keptpods, stepsecrets, registries, deployprofiles, projectpolicy, runparams, objectstore, runstorage, ctrlconfig
 import std/options
-import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, hubmetrics, bundles, shimmem
+import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, hubmetrics, bundles, shimmem, archive
 
 import ../../build/nimproto/protos     # the types of the messages, made once by tools/proto/nim_flatten.sh (the macro import_proto3 took 7 s in every compile)
 export protos
@@ -212,14 +212,15 @@ proc sweepApprovals*(c: var RqClient; now: int64): int =
       if done["results"][0]{"rows_affected"}.getInt > 0: inc result
 
 type RetryOutcome* = enum
-  roNotFound, roRetried, roNotRetryable, roNothingToRetry, roVolumeGone
+  roNotFound, roRetried, roNotRetryable, roNothingToRetry, roVolumeGone, roArchived
 
 proc retryPlan(c: var RqClient; runId: string): tuple[outcome: RetryOutcome, state: string, failed: JsonNode] =
   ## whether a run may be run again, and the steps that failed (ordinal, retries); `outcome` is roRetried when it may. The same checks answer the call and the page that asks whether to offer the button.
-  let r = c.query(%*[["SELECT state, storage_released FROM runs WHERE id = ?", runId]])["results"][0]{"values"}
+  let r = c.query(%*[["SELECT state, storage_released, archived_at FROM runs WHERE id = ?", runId]])["results"][0]{"values"}
   if r == nil or r.len == 0: return (roNotFound, "", nil)
   let was = r[0][0].getStr
   if was notin [protoName(rsFailed), protoName(rsInfrastructureError), protoName(rsTimedOut)]: return (roNotRetryable, was, nil)
+  if r[0][2].getBiggestInt != 0: return (roArchived, was, nil)       # the rows of an archived run are gone (docs/database.md, 5.5); the database refuses it as well (the trigger of `runs`)
   if r[0][1].getInt != 0: return (roVolumeGone, was, nil)
   let failed = c.query(%*[["SELECT ordinal, retries FROM steps WHERE run_id = ? AND state IN (?, ?, ?) ORDER BY ordinal", runId,
                            protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)]])["results"][0]{"values"}
@@ -253,7 +254,9 @@ proc retryRun*(c: var RqClient; runId: string; now: int64): tuple[outcome: Retry
     keys.add %stepKeyOf(v[0].getInt, v[1].getInt)
     ordinals.add v[0].getInt
   let markers = c.query(%*[["SELECT count(*) FROM run_journal WHERE run_id = ? AND kind = 'retry'", runId]])["results"][0]{"values"}[0][0].getInt
-  let again = c.appendRow(runId, "retry#" & $markers, "retry", $keys, "", alongside = %*[
+  var again = false
+  try:
+    again = c.appendRow(runId, "retry#" & $markers, "retry", $keys, "", alongside = %*[
     ["UPDATE runs SET state = ?, updated_at = ?, finished_at = 0, version = version + 1, fail_code = '', fail_message = '' WHERE id = ? AND state = ?", protoName(rsRunning), now * 1000, runId, was],
     ["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", runId],
     # the attempts that were under way are over (the table keeps every attempt: a retry no longer overwrites them)
@@ -262,6 +265,10 @@ proc retryRun*(c: var RqClient; runId: string; now: int64): tuple[outcome: Retry
      now * 1000, runId, runId, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)],
     ["UPDATE steps SET state = ?, attempt = attempt + 1, retries = retries + 1, wait_reason = '', not_before = 0, claimed_at = 0, finished_at = 0, version = version + 1 " &
      "WHERE run_id = ? AND state IN (?, ?, ?)", protoName(ssPending), runId, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)]])
+  except RqError:
+    # the run was archived between the check and the write: the database refused to reopen it, and nothing of the transaction was kept
+    if c.retryPlan(runId).outcome == roArchived: return (roArchived, was, @[])
+    raise
   if not again: return (roNotRetryable, was, @[])          # another retry of the same run won the race: this one did nothing
   kickProfile(profileOfRun(c, runId, ""))
   (roRetried, protoName(rsRunning), ordinals)
@@ -272,9 +279,10 @@ proc stateOfRun*(co: Core; runId: string): string =
   let v = c.query(%*[["SELECT state FROM runs WHERE id = ?", runId]])["results"][0]{"values"}
   if v != nil and v.len > 0: v[0][0].getStr else: ""
 
-proc getRun*(co: Core; runId: string): JsonNode =
+proc getRun*(co: Core; runId: string; stores: StoreSet = nil): JsonNode =
+  ## `stores` is where the archive of a run that was archived is read from (the storage module's stores when it is nil)
   var c = newRq(co.rqliteUrl)
-  let r = c.query(%*[["SELECT r.id, COALESCE((SELECT g.path FROM groups g WHERE g.id = r.group_id), ''), r.state, r.created_at, r.updated_at, COALESCE(o.slug, ''), r.params, COALESCE(r.trigger_id, ''), r.fail_code, r.fail_message, r.source_repository, r.source_commit, r.source_path, r.source_base, r.source_ref, r.trusted, COALESCE(r.actor_id, ''), r.approval_required, r.approval_deadline, r.verified " &
+  let r = c.query(%*[["SELECT r.id, COALESCE((SELECT g.path FROM groups g WHERE g.id = r.group_id), ''), r.state, r.created_at, r.updated_at, COALESCE(o.slug, ''), r.params, COALESCE(r.trigger_id, ''), r.fail_code, r.fail_message, r.source_repository, r.source_commit, r.source_path, r.source_base, r.source_ref, r.trusted, COALESCE(r.actor_id, ''), r.approval_required, r.approval_deadline, r.verified, r.archived_at " &
     "FROM runs r LEFT JOIN organizations o ON o.id = r.tenant_id WHERE r.id = ?", runId]])
   let vals = r["results"][0]{"values"}
   if vals == nil or vals.len == 0: return nil
@@ -321,10 +329,26 @@ proc getRun*(co: Core; runId: string): JsonNode =
   if wv != nil and wv.len > 0: result["wait_reason"] = %wv[0][0].getStr
   # the steps with their attempt and the reason the last attempt ended the way it did (lost_never_started was retried,
   # outcome_unknown was not, logs_undelivered = result known but the log is incomplete, ...): visible, not buried in a log
-  let st = c.query(%*[["SELECT s.ordinal, s.attempt, s.state, a.exit_code, COALESCE(a.termination, ''), COALESCE(a.pod_reason, ''), COALESCE(a.pod_message, ''), COALESCE(a.pod_diag, ''), COALESCE(a.started_at, 0) / 1000, s.finished_at / 1000, s.wait_reason, s.not_before / 1000 " &
-    "FROM steps s LEFT JOIN step_attempts a ON a.run_id = s.run_id AND a.ordinal = s.ordinal AND a.attempt = s.attempt WHERE s.run_id = ? ORDER BY s.ordinal", runId]])
   var steps = newJArray()
-  let sv = st["results"][0]{"values"}
+  var sv: JsonNode
+  if row[20].getBiggestInt > 0:
+    # docs/database.md, 5.5: the steps of a run that was archived are in its archive, which is checked before it is shown
+    let view = c.readArchive((if stores != nil: stores else: newStoreSet()), runId)
+    var ar = %*{"archived_at": view.archivedAt, "verified": view.ok}
+    if view.problem.len > 0: ar["problem"] = %view.problem
+    result["archive"] = ar
+    sv = newJArray()
+    if view.ok:
+      for s in view.steps:
+        var at = newJObject()
+        for a in view.attempts:
+          if a["ordinal"] == s["ordinal"] and a["attempt"] == s["attempt"]: at = a
+        sv.add %*[s["ordinal"], s["attempt"], s["state"], (if at.hasKey("exit_code"): at["exit_code"] else: newJNull()), at{"termination"}.getStr, at{"pod_reason"}.getStr, at{"pod_message"}.getStr, at{"pod_diag"}.getStr,
+                  at{"started_at"}.getBiggestInt div 1000, s["finished_at"].getBiggestInt div 1000, s["wait_reason"], s["not_before"].getBiggestInt div 1000]
+  else:
+    let st = c.query(%*[["SELECT s.ordinal, s.attempt, s.state, a.exit_code, COALESCE(a.termination, ''), COALESCE(a.pod_reason, ''), COALESCE(a.pod_message, ''), COALESCE(a.pod_diag, ''), COALESCE(a.started_at, 0) / 1000, s.finished_at / 1000, s.wait_reason, s.not_before / 1000 " &
+      "FROM steps s LEFT JOIN step_attempts a ON a.run_id = s.run_id AND a.ordinal = s.ordinal AND a.attempt = s.attempt WHERE s.run_id = ? ORDER BY s.ordinal", runId]])
+    sv = st["results"][0]{"values"}
   # D-94: why a run or a step is not running yet: the limits of the organisation, a pause after a lost attempt, the log circuit, or nobody has taken it
   let pid = profileOfRun(c, runId, "")
   let limit = loadSettings(c, pid).podLimit
@@ -387,7 +411,7 @@ proc setProfileSettings*(co: Core; s: ProfileSettings; profileId = "") =
 # A bare stand-in for the log gateway, served by the REST API in core/api.nim: one GET, no from/around/search
 # parameters, no SSE/download. It queries VictoriaLogs directly (one node, no vmauth indirection).
 
-proc getStepLog*(co: Core; runId: string; seq: int; fromLine = 0; limit = maxWindow): JsonNode =
+proc getStepLog*(co: Core; runId: string; seq: int; fromLine = 0; limit = maxWindow; stores: StoreSet = nil): JsonNode =
   ## The window of a step's log: `limit` lines (at most 500) from line number `fromLine`, in the order of the build's output (logwindow.nim).
   ## nil if no log stream has been opened for this step yet (api.nim 404s on that). An opened stream with no lines readable yet (VictoriaLogs
   ## makes a record readable about 1-2 s after the collector's ack, A.7) is an empty `lines`, not a 404. `next` is the line to ask for next;
@@ -396,11 +420,25 @@ proc getStepLog*(co: Core; runId: string; seq: int; fromLine = 0; limit = maxWin
   var c = newRq(co.rqliteUrl)
   let r = c.query(%*[["SELECT id, job_id, state, attempt FROM steps WHERE run_id = ? AND ordinal = ?", runId, seq]])
   let vals = r["results"][0]{"values"}
-  if vals == nil or vals.len == 0: return nil
-  let indexName = schema.streamIndexName(c, runId, seq)
+  var state = ""
+  var attempt = 0
+  var indexName = ""
+  if vals != nil and vals.len > 0:
+    state = vals[0][2].getStr
+    attempt = vals[0][3].getInt
+    indexName = schema.streamIndexName(c, runId, seq)
+  else:
+    # a run that was archived has no rows of steps and attempts: they are in its archive, which is checked before it is used (docs/database.md, 5.5)
+    let view = c.readArchive((if stores != nil: stores else: newStoreSet()), runId)
+    if not view.ok: return nil
+    for s in view.steps:
+      if s["ordinal"].getInt == seq:
+        state = s["state"].getStr
+        attempt = s["attempt"].getInt
+    if state.len == 0: return nil
+    indexName = view.logIndexOf(seq)
   if indexName.len == 0: return nil
-  let state = vals[0][2].getStr
-  let total = linesReported(shimGet(runId, seq, vals[0][3].getInt).json)
+  let total = linesReported(shimGet(runId, seq, attempt).json)
   let first = max(0, fromLine)
   let n = min(max(1, limit), maxWindow)
   var lines: seq[string]
@@ -488,6 +526,7 @@ proc renderCoreMetrics*(co: Core): string =
       let vals = r["results"][idx]{"values"}
       if vals != nil:
         for row in vals: result.add name & "{state=\"" & row[0].getStr.toLowerAscii & "\"} " & $row[1].getInt & "\n"
+    result.add archiveMetrics(c.overdueRuns(getTime().toUnix(), shardTerms()))        # docs/database.md, 5.5: the alert on runs that were not exported
   except CatchableError:
     discard                       # rqlite unreachable: the component metric already says so
 

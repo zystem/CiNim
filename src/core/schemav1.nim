@@ -155,6 +155,10 @@ const v1ddl = [
   "CREATE INDEX IF NOT EXISTS runs_trigger ON runs (trigger_id, state)",
   "CREATE INDEX IF NOT EXISTS runs_storage ON runs (profile_id, storage_released, state)",
   "CREATE INDEX IF NOT EXISTS runs_archive ON runs (archived_at, finished_at)",
+  # a run that was archived does not run again (5.5): its rows are deleted once the pointer is published, so a retry of it would run on nothing. The export publishes the pointer with a condition on
+  # `version`, and a retry changes `version`; this trigger is the other half: a retry that comes after the pointer is refused by the database, whatever the code that sent it
+  """CREATE TRIGGER IF NOT EXISTS runs_archived_stays_ended BEFORE UPDATE ON runs WHEN OLD.archived_at > 0 AND NEW.finished_at = 0
+       BEGIN SELECT RAISE(ABORT, 'a run that was archived does not run again'); END""",
   # a row exists only while the run has not ended; it is deleted in the batch that moves `runs.state` to a final one (5.3)
   """CREATE TABLE IF NOT EXISTS run_live (
        run_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, profile_id TEXT NOT NULL DEFAULT '', lease_owner TEXT NOT NULL DEFAULT '', lease_attempt INTEGER NOT NULL DEFAULT 0,
