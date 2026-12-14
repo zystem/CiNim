@@ -82,6 +82,8 @@ spec:
             - {name: CINIM_CACHE_RETENTION, value: {{ dig "retention" 604800 (.Values.cache | default dict) | int64 | quote }}}
             - {name: CINIM_MAX_STEP_TIMEOUT, value: {{ dig "maxStepTimeout" 86400 (.Values.limits | default dict) | int64 | quote }}}
             - {name: CINIM_ARTIFACT_RETENTION, value: {{ dig "retention" 2592000 (.Values.artifacts | default dict) | int64 | quote }}}
+            - {name: CINIM_ARCHIVE_AFTER_DAYS, value: {{ dig "archiveAfterDays" 7 (.Values.history | default dict) | int64 | quote }}}
+            - {name: CINIM_RUN_RETENTION_DAYS, value: {{ dig "runRetentionDays" 90 (.Values.history | default dict) | int64 | quote }}}
             - {name: CINIM_UPLOAD_ABANDON_AFTER, value: {{ dig "abandonAfter" 86400 (.Values.artifacts | default dict) | int64 | quote }}}
             - {name: CINIM_STORAGE_RETENTION_SUCCEEDED, value: {{ .Values.runStorage.retention.succeeded | int64 | quote }}}
             - {name: CINIM_STORAGE_RETENTION_FAILED, value: {{ .Values.runStorage.retention.failed | int64 | quote }}}

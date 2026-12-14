@@ -247,6 +247,12 @@ steps:
 artifacts:
   retention: 2592000                  # 30 days
   abandonAfter: 86400                 # a day
+# How long the rows of a finished run stay in the database, and how long the run itself is kept (docs/archive.md): `archiveAfterDays` days after a run ends its journal, steps and attempts are
+# written as one object into the store of the history (blobgate) and deleted from rqlite; `runRetentionDays` days after it ends the run and its archive are deleted. A run under a legal hold is never
+# deleted. An organisation may shorten both (PUT /api/v1/organizations/<slug>/retention), never lengthen them. `runRetentionDays: 0` keeps the rows of runs for ever.
+history:
+  archiveAfterDays: 7
+  runRetentionDays: 90
 cache:                                # DAT-004, docs/cache.md: the caches between runs, in the object store
   quota: 10737418240                  # bytes an organisation may hold (10 GiB); the entries used least recently go first
   retention: 604800                   # seconds an entry may stay unused (7 days); 0 keeps for ever
