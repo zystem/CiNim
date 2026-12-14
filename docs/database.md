@@ -60,17 +60,19 @@ The speed of writes is a reserve here, not the bottleneck. The calculation below
 
 That is about 300 writes and more than 300 strong reads for a run, and every strong read is a write to Raft too.
 
-**For a shard** [estimate]: 1.2 × 600 is about 700 Raft operations a second on average, about 7 000 at the peak. The measured speed is tens of writes a second for a client and hundreds with parallel clients (Raft batches parallel writes). **NFR-006 cannot be reached with this schema** [estimate; the figure has to be measured under load: stage 7 of the plan].
+**For a shard** [estimate]: 1.2 × 600 is about 700 Raft operations a second on average, about 7 000 at the peak. The measured speed was tens of writes a second for a client and hundreds with parallel clients (Raft batches parallel writes). **NFR-006 cannot be reached with this schema** [estimate; the figure has to be measured under load: stage 7 of the plan].
+
+**Measured at stage 7** (2026-12-14, `docs/load.md`; a workstation, three nodes of rqlite 10.9.1 in Docker with RAM disks, the calls of the core itself with steps that take no time): **a run of 20 steps takes 267 entries of the Raft log** (13 a step; the estimate above said about 300 writes and more than 300 reads that were writes too: the reads of the core are `linearizable`, which is no entry, so the entries are the writes alone), 551 statements, and 670 to 830 requests to read. At 1.2 runs a second (100 000 a day, the average of NFR-006) the cluster has room to spare (312 entries a second, `grantLease` p95 15 ms, a poll of a controller 30 ms). **The sustained ceiling of that machine is 3.6 to 4 runs a second, about 350 000 runs a day**: the average of NFR-006 is reached, **its peak (ten times the average) is not**. What stops it is the CPU of the nodes, not the Raft log (the log alone takes about 40 runs a second), and for one organisation the serial order in which a poll applies its reports. Measuring it found two faults that every number above had hidden, both fixed: every call of the client took 43 ms more than it had to (Nagle's algorithm and a delayed acknowledgement: a write is 0.9 ms now, 11 000 a second for 32 clients), and a poll with nothing to do wrote an entry (`docs/load.md`, "What was found, and changed").
 
 What follows, by price:
 - **At once, because it is cheap and useful on any cluster:**
   1. drop the strong reads (about half of the Raft operations);
   2. one logical operation is one request to rqlite (needed for correctness too);
   3. terms of keeping the history, and a mandatory archive of finished runs in blobgate after 7 days (section 5.5).
-- **By measurement** (stage 7), that is only if a small cluster is out of room:
-  4. the volatile state of the shim in the memory of the core;
-  5. a separate hot queue of steps;
-  6. grouping of the writes of a thread into batches.
+- **By measurement** (stage 7), that is only if a small cluster is out of room (decided on the numbers of `docs/load.md`, 2026-12-14):
+  4. the volatile state of the shim in the memory of the core: **built** at stage 3, stays;
+  5. a separate hot queue of steps: **not built**: a claim is no slower with 280 000 rows of steps in the table;
+  6. grouping of the writes of a thread into batches: **not built**: the Raft log is not the limit (40 runs a second against 4); fewer reads would pay more (670 to 830 a run), and one poll applying its reports in one batch would take the serial order out of a controller.
 
 ## 4. Principles
 
@@ -495,11 +497,8 @@ The stages go in order, and each ends with green tests and this document brought
    2. **Built (branch `storage-rqlite`): a rqlite of its own for `cinim-storage` with the network policies** (section 10; the move of the data of a running shard is the tool of stage 9, not built).
    3. **Built (branch `rqlite-backup`): the backup (blobgate by default, configurable) and the daily check of restoring** (section 9). Not built: the target `gcs`, a Job that makes the Secret of the keys, a store of its own for the backup registered by the chart, the backup of the storage service's own database (blobgate's `BLOBGATE_BACKUP_*`, its project's), the CronJob run in a cluster.
 6. **The state of a login in memory** (section 5.2).
-7. **Load on a small cluster:** a profile like the work of the TESTING cluster, and a step towards the ceiling; the Raft operations, p95, the size of the database and the snapshot are measured. The decision whether the options are needed:
-   - `step_queue`;
-   - the state of the shim in memory;
-   - grouping into batches.
-8. **The options that stage 7 showed to be needed, and only those.**
+7. **Load on a small cluster. Built (branch `db-load`, 2026-12-14; `docs/load.md` is the reference):** `tools/bench/dbload.nim` loads a cluster with the core's own write paths at a rate that is asked for (conductors, a controller, shims; `--micro` for the writes alone; `--prefill-runs` for the history of a week) and reports each call's p50, p95 and p99, the entries the Raft log took, the size of the database, the snapshots, the elections; `tests/integration/tdbload.nim` keeps it building. **Measured** on a workstation: 267 Raft entries and 551 statements for a run of 20 steps; the average of NFR-006 (100 000 runs a day) with room to spare, a sustained ceiling of about 4 runs a second (350 000 a day), the peak of NFR-006 not reached; one node is faster than three; a week of history (185 MB) changes nothing. **Found and fixed:** every call of the client took 43 ms more than it had to (Nagle's algorithm: `TCP_NODELAY` in `RqClient`, `tests/integration/trqlitelatency.nim`; a write is 0.9 ms now); a poll with nothing to do wrote an entry (`dueDrains`); the proxy of the tests had the same 40 ms. **The options, decided on the numbers:** `step_queue` not built, the state of the shim in memory stays (built at stage 3), grouping into batches not built (section 3.1). **Not run:** a real core, a cluster, real disks and a network between the nodes, hours of load, the work of the core that the tool does not do (webhooks, the export of the audit, statuses, the archive); the other `std/httpclient` clients of the core are not changed (a task is open).
+8. **The options that stage 7 showed to be needed, and only those.** None: the three of section 3.1 were decided on the numbers of stage 7. What the numbers point at instead is the reads (670 to 830 requests for a run) and the serial order of one poll (`handlePoll` applies the reports of a poll one after another: a single organisation took 2.7 to 3 runs a second); neither is built.
 9. **The move of the TESTING cluster with the configuration carried over** (decided by the owner on 2026-12-12; section 12.1). The history of runs is not carried over.
 10. **Clean-up:** the old `src/core/schema.nim`, `docs/compat.md`, section 8.2 of the specification, `CLAUDE.md`.
 
