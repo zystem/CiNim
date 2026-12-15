@@ -73,7 +73,7 @@ Dependencies that are not plain nimble packages:
 Integration tests run against a real cluster and are described in the header of `tests/integration/tm1skeleton.nim`. They need rqlite
 (`CINIM_RQLITE_URL`), a cluster that the command in `CINIM_KUBECTL` names, VictoriaLogs and vlagent (`CINIM_VICTORIALOGS_URL`, `CINIM_VLAGENT_URL`). A test
 cluster is brought up with the chart `deploy/charts/cinim-shard`, which brings rqlite, VictoriaLogs and vlagent as subcharts (docs/deployment.md). Core can run on a
-separate host that the Pods can reach (`CINIM_CORE_HOST`, systemd units in `deploy/host`); `tools/dev/` has port-forward helpers.
+separate host that the Pods can reach (`CINIM_CORE_HOST`; you start it there yourself).
 
 Every test file writes its results as XML in the JUnit format, `build/test-results/<kind>-<name>.xml`; what failed, and why, is `build/testresults failures build/test-results/*.xml` (the runner prints it at the end). A file fails on its exit code, on a failed test and when its XML is not complete. The `nimble` tasks do not write the XML.
 

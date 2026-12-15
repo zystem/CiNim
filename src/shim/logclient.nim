@@ -431,7 +431,7 @@ proc putFile*(c: ArtifactClient; step: StepRef; token, path, absPath: string; si
   lastPutDirect = false
   if size == 0:
     return ask(c, step, token, ArtifactRequest(op: "put_object", cache: cache, path: path, size: 0, sha256: sha256), patience)
-  let began = ask(c, step, token, ArtifactRequest(op: "put_begin", cache: cache, path: path, size: uint64(size), sha256: sha256, direct: true), patience)
+  let began = ask(c, step, token, ArtifactRequest(op: "put_begin", cache: cache, path: path, size: uint64(size), sha256: sha256), patience)
   if not began.ok: return began
   if began.ack.grant.len == 0 or began.ack.direct_url.len == 0:
     abortUpload(c, step, token, path, began.ack.upload_id, cache)
@@ -458,7 +458,7 @@ proc fetchTo*(c: ArtifactClient; step: StepRef; token, path: string; size: uint6
 
 proc cacheFind*(c: ArtifactClient; step: StepRef; token, key: string; patience: int): tuple[ok, found: bool; key: string; size: uint64; sha256, detail, directUrl, grant, directPath: string] =
   ## DAT-004: the entry for `key` - the key itself or, failing that, what one of the step's restore keys names (the core chooses; it knows the step's declaration)
-  let r = ask(c, step, token, ArtifactRequest(op: "cache_find", cache: true, path: key, direct: true), patience)
+  let r = ask(c, step, token, ArtifactRequest(op: "cache_find", cache: true, path: key), patience)
   if not r.ok: return (false, false, "", 0'u64, "", r.code & ": " & r.detail, "", "", "")
   if r.ack.files.len == 0: return (true, false, "", 0'u64, "", "", "", "", "")
   (true, true, r.ack.files[0].path, r.ack.files[0].size, r.ack.files[0].sha256, "", r.ack.direct_url, r.ack.files[0].grant, r.ack.files[0].direct_path)

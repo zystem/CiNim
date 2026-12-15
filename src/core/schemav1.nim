@@ -1,7 +1,6 @@
 ## Schema v1 of the database of the core (docs/database.md, section 5 and the table of 5.10): the DDL as a migration of its own, `migrationsV1`.
 ##
-## The core runs it since the cutover of stage 3 (docs/database.md, 12.3): `core/schema.nim` gives `migrationsV1` to `migrate(c)`, and the code of `src/core` reads and writes these tables. The old
-## database is not migrated (a database of the old schema is refused at the start); the TESTING cluster moves as section 12.1 says. Its tests: `tests/unit/tschemav1.nim` (SQLite in memory) and
+## The core runs it: `core/schema.nim` gives `migrationsV1` to `migrate(c)`, and the code of `src/core` reads and writes these tables. Its tests: `tests/unit/tschemav1.nim` (SQLite in memory) and
 ## `tests/integration/tschemav1.nim` (a cluster of rqlite, twice, and with the relay).
 ##
 ## The rules every table follows (section 4, principles 7 to 10), checked by `tests/unit/tschemav1.nim`:
@@ -53,7 +52,6 @@ const v1ddl = [
   """CREATE TABLE IF NOT EXISTS org_storage (
        tenant_id TEXT NOT NULL, purpose TEXT NOT NULL, store_name TEXT NOT NULL, updated_by TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL,
        PRIMARY KEY (tenant_id, purpose)) STRICT""",
-  # the columns `cluster_id`, `node_selector`, `runtime_class`, `storage_class`, `network_class` and `trust_level` of the old table were never read, and are not here
   """CREATE TABLE IF NOT EXISTS execution_profiles (
        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, namespace TEXT NOT NULL, resources TEXT NOT NULL DEFAULT '{}',
        max_parallel INTEGER NOT NULL DEFAULT 100, infra_retries INTEGER NOT NULL DEFAULT 3, log_max_bytes INTEGER NOT NULL DEFAULT 1073741824,
@@ -138,7 +136,7 @@ const v1ddl = [
        api_version INTEGER NOT NULL DEFAULT 1, size INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL) STRICT""",
 
   # ---- runs: the immutable facts and the result (5.3). `journal_tip` is the tip of the chain when the run ended, what the archive is checked against (5.5); `profile_id`,
-  # `storage_released`, `verified` and `updated_at` are of the old table (the polls of the controllers and `ci.verified()` read them)
+  # `storage_released`, `verified` and `updated_at`: the polls of the controllers and `ci.verified()` read them
   """CREATE TABLE IF NOT EXISTS runs (
        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, group_id TEXT NOT NULL DEFAULT '', trigger_id TEXT NOT NULL DEFAULT '', parent_run_id TEXT NOT NULL DEFAULT '',
        parent_key TEXT NOT NULL DEFAULT '', actor_id TEXT NOT NULL DEFAULT '', profile_id TEXT NOT NULL DEFAULT '',
@@ -165,7 +163,7 @@ const v1ddl = [
        lease_until INTEGER NOT NULL DEFAULT 0, dirty INTEGER NOT NULL DEFAULT 0 CHECK (dirty IN (0, 1)), journal_seq INTEGER NOT NULL DEFAULT 0, journal_tip TEXT NOT NULL DEFAULT '',
        script_pending INTEGER NOT NULL DEFAULT 0 CHECK (script_pending IN (0, 1)), status_sent TEXT NOT NULL DEFAULT '') STRICT""",
   "CREATE INDEX IF NOT EXISTS run_live_lease ON run_live (profile_id, lease_until)",
-  # `fingerprint` is of the old table (the replay compares it); the row `seq = -1` that held the script is gone, the script is the bundle
+  # `fingerprint`: the replay compares it; the script is the bundle
   """CREATE TABLE IF NOT EXISTS run_journal (
        run_id TEXT NOT NULL, seq INTEGER NOT NULL, tenant_id TEXT NOT NULL, call_key TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, fingerprint TEXT NOT NULL DEFAULT '',
        payload TEXT NOT NULL, result TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, PRIMARY KEY (run_id, seq)) STRICT""",

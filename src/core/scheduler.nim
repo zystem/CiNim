@@ -1357,9 +1357,6 @@ proc handleCall*(c: var RqClient; co: Core; req: HostCall; master: string): Exec
   if req.kind != "job_sh":
     return ExecutorResponse(header: Header(protocol: 1), body: ExecutorResponseBody(
       kind: ExecutorResponseBodyKind.failure, failure: Failure(code: "script_error", detail: "unknown host call " & req.kind)))
-  if not req.numbered:
-    return ExecutorResponse(header: Header(protocol: 1), body: ExecutorResponseBody(kind: ExecutorResponseBodyKind.failure,
-      failure: Failure(code: "executor_too_old", detail: "the step has no number from a table of step numbers; rebuild the executor")))
   let parts = bytesToStr(req.payload).split('\t', 4)   # key, image, profile ("" = ordinary), options JSON ("" = none), command (bootstrap.lua)
   let jobKey = parts[0]
   let image = if parts.len > 1: parts[1] else: ""

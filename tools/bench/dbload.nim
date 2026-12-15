@@ -118,20 +118,20 @@ proc conductor(w: int) {.thread.} =
           let g = c.grantLease(master, run, "load-" & $w, @[1])
           if g.isSome: token = g.get.lease_token
         token
-      proc call(token: string; kind: Op; seq: int; key, jkind, payload: string; numbered = true): bool =
+      proc call(token: string; kind: Op; seq: int; key, jkind, payload: string): bool =
         var response: ExecutorResponse
-        timed(w, kind): response = handleCall(c, co, HostCall(run_id: run, lease_token: token, seq: uint64(seq), kind: jkind, key: key, numbered: numbered, step_no: uint32(seq), payload: cast[seq[byte]](payload)), master)
+        timed(w, kind): response = handleCall(c, co, HostCall(run_id: run, lease_token: token, seq: uint64(seq), kind: jkind, key: key, step_no: uint32(seq), payload: cast[seq[byte]](payload)), master)
         response.body.kind != ExecutorResponseBodyKind.failure
       var token = lease()
       good = token.len > 0
-      if good: good = call(token, opParams, 0, "params#0", "params", "{}", numbered = false)
+      if good: good = call(token, opParams, 0, "params#0", "params", "{}")
       for n in 1 .. cfg.steps:
         if not good: break
         let payload = "m.p1[x]/job-1\talpine\t\t\tcmd" & $n
         if not call(token, opJobNew, n, "s" & $n, "job_sh", payload):
           good = false
           break
-        good = call(token, opPark, 99, "", "park", "", numbered = false)
+        good = call(token, opPark, 99, "", "park", "")
         # the lease ends with the park; the controller runs the step, and the conductor is woken when it has ended
         let deadline = epochTime() + 120.0
         while stepsEnded[w].load < n and epochTime() < deadline: sleep 1

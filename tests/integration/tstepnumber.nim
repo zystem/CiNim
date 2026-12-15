@@ -21,8 +21,8 @@ suite "PIP-003 the number of a step and its place in the journal":
       let g = c.grantLease("master", r, "exec", @[1])
       (r, g.get.lease_token)
 
-    proc jobSh(run, token: string; seq: int; numbered: bool; stepNo = 0; key = "job-1"): HostCall =
-      HostCall(run_id: run, lease_token: token, seq: uint64(seq), kind: "job_sh", numbered: numbered, step_no: uint32(stepNo),
+    proc jobSh(run, token: string; seq: int; stepNo = 0; key = "job-1"): HostCall =
+      HostCall(run_id: run, lease_token: token, seq: uint64(seq), kind: "job_sh", step_no: uint32(stepNo),
                payload: cast[seq[byte]](key & "\talpine\t\t\techo hi"))
 
     proc stepRow(run: string; ordinal: int): JsonNode =
@@ -36,39 +36,33 @@ suite "PIP-003 the number of a step and its place in the journal":
 
     test "a numbered step has the number it was given, and nothing is made at the place number":
       let (r, tok) = newRunWithLease()
-      let resp = handleCall(c, co, jobSh(r, tok, 3, true, stepNo = 10), "master")
+      let resp = handleCall(c, co, jobSh(r, tok, 3, stepNo = 10), "master")
       check resp.body.kind == ExecutorResponseBodyKind.result and resp.body.result.suspended
       let row = stepRow(r, 10)
       check row.len == 1 and row[0][0].getInt == 10
       check stepRow(r, 3).len == 0                     # nothing at the place number
     test "the result of a numbered step is written under the key s<number>, in the order of appending, and the chain holds":
       let (r, tok) = newRunWithLease()
-      discard handleCall(c, co, jobSh(r, tok, 0, true, stepNo = 0, key = "job-1"), "master")
+      discard handleCall(c, co, jobSh(r, tok, 0, stepNo = 0, key = "job-1"), "master")
       discard handleCall(c, co, HostCall(run_id: r, lease_token: tok, seq: 90, kind: "park"), "master")
       finish(r, 0)
       let tok2 = c.takeRunLease("master", r, "exec")
-      discard handleCall(c, co, jobSh(r, tok2, 1, true, stepNo = 10, key = "job-2"), "master")
+      discard handleCall(c, co, jobSh(r, tok2, 1, stepNo = 10, key = "job-2"), "master")
       finish(r, 10)
       let rows = c.readRows(r)
       check rows.len == 2 and rows[0].seq == 0 and rows[1].seq == 1          # the order of appending
       check rows[0].key == "s0" and rows[1].key == "s10"                     # the identity of the calls
       check c.verifyJournal(r).check.verdict == cvOk
-    test "a step without a number is refused: an executor from before the tables is too old, and nothing is made":
-      let (r, tok) = newRunWithLease()
-      let resp = handleCall(c, co, jobSh(r, tok, 4, false), "master")
-      check resp.body.kind == ExecutorResponseBodyKind.failure and resp.body.failure.code == "executor_too_old"
-      check c.query(%*[["SELECT COUNT(*) FROM steps WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 0
-      check c.query(%*[["SELECT COUNT(*) FROM jobs WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 0
     test "the same numbered call twice is one step":
       let (r, tok) = newRunWithLease()
-      discard handleCall(c, co, jobSh(r, tok, 0, true, stepNo = 7), "master")
-      discard handleCall(c, co, jobSh(r, tok, 0, true, stepNo = 7), "master")
+      discard handleCall(c, co, jobSh(r, tok, 0, stepNo = 7), "master")
+      discard handleCall(c, co, jobSh(r, tok, 0, stepNo = 7), "master")
       check c.query(%*[["SELECT COUNT(*) FROM steps WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 1
 
     test "VAR-004 a step whose env names something a step may not set (STO-004) is refused with the reason, and nothing is made":
       let (r, tok) = newRunWithLease()
       for opts in ["""{"env":{"PATH":"/x"}}""", """{"step_env":{"LD_PRELOAD":"/x.so"}}""", """{"env":{"CICD_ENV":"x"}}"""]:
-        let call = HostCall(run_id: r, lease_token: tok, seq: 0, kind: "job_sh", numbered: true, step_no: 0,
+        let call = HostCall(run_id: r, lease_token: tok, seq: 0, kind: "job_sh", step_no: 0,
                             payload: cast[seq[byte]]("job-1\talpine\t\t" & opts & "\techo hi"))
         let resp = handleCall(c, co, call, "master")
         check resp.body.kind == ExecutorResponseBodyKind.failure and resp.body.failure.code == "script_error" and "STO-004" in resp.body.failure.detail

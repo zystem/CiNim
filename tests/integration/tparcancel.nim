@@ -21,7 +21,7 @@ suite "RUN-006 the decision of fail_fast in the core":
       let g = c.grantLease("master", r, "exec", @[1])
       (r, g.get.lease_token)
     proc step(run, token: string; n: int): ExecutorResponse =
-      handleCall(c, co, HostCall(run_id: run, lease_token: token, seq: uint64(n), kind: "job_sh", numbered: true, step_no: uint32(n), key: "s" & $n,
+      handleCall(c, co, HostCall(run_id: run, lease_token: token, seq: uint64(n), kind: "job_sh", step_no: uint32(n), key: "s" & $n,
                                  payload: cast[seq[byte]]("m.p1[x]/job-1\talpine\t\t\tcmd" & $n)), "master")
     proc decide(run, token: string; steps: seq[int]; unstarted: seq[string] = @[]; key = "m.p1/par_cancel#0"): ExecutorResponse =
       var ks = newJArray()

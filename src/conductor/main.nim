@@ -117,14 +117,14 @@ proc runMode() =
       quit(0)
   var lastKey = ""                      # the key of the call being made, told by replay.execute before the host is asked
   var lastStep = -1                     # the number of the step being made, told the same way
-  proc callCore(seq: int; kind, payload: string; numbered = false; stepNo = 0; key = ""): ExecutorResponse =
+  proc callCore(seq: int; kind, payload: string; stepNo = 0; key = ""): ExecutorResponse =
     send(pkCall, wireString(Protobuf.encode(HostCall(run_id: runId, lease_token: token, seq: uint64(seq), kind: kind,
-                                                       payload: cast[seq[byte]](payload), numbered: numbered, step_no: uint32(stepNo), key: key))))
+                                                       payload: cast[seq[byte]](payload), step_no: uint32(stepNo), key: key))))
     let back = readPipeFd(0)
     if back.isNone or back.get.kind != pkReply: quit(2)         # the supervisor is gone: nothing more to do here
     Protobuf.decode(cast[seq[byte]](back.get.payload), ExecutorResponse)
   let host: HostCallProc = proc (seq: int; kind, payload: string): Option[string] =
-    let resp = callCore(seq, kind, payload, numbered = kind == "job_sh", stepNo = max(lastStep, 0), key = lastKey)
+    let resp = callCore(seq, kind, payload, stepNo = max(lastStep, 0), key = lastKey)
     if resp.body.kind == ExecutorResponseBodyKind.failure and resp.body.failure.code == "lease_lost":
       lostLease = resp.body.failure.detail
       raise (ref HostSuspend)(msg: "the lease was lost")           # nothing more is done for this run, whatever its branches could still do

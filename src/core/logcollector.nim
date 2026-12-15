@@ -116,8 +116,7 @@ proc freshness(c: var RqClient; key: StreamKey; open = false): StreamState =
           streams[key].checkedAt = now
 
 proc applyStatus(c: var RqClient; step: StepRef; status: ShimStatus) =
-  ## The shim's state, recorded through the one function that reconciles it with what the Pod log said (D-29). It comes on the status channel (D-75) or, from a shim of an older controller, in a batch of
-  ## the log. The database is asked here and nowhere on the path of the log.
+  ## The shim's state, recorded through the one function that reconciles it with what the Pod log said (D-29). It comes on the status channel (D-75). The database is asked here and nowhere on the path of the log.
   let rec = recordShimState(c, step.run_id, int(step.seq), int(step.attempt), status.state_json, "channel")
   if rec.judgement == jInconsistent:
     stderr.writeLine "core: inconsistent shim state for " & step.run_id & "/" & $step.seq & " (channel): " & status.state_json

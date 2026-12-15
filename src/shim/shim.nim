@@ -171,7 +171,7 @@ when defined(shimLogging):
     ## the artifacts the step asked for, from this run, into the workspace, block by block; "" or what went wrong
     let c = newArtifactClient(artifactAddr, certs)
     defer: c.close()
-    let list = ask(c, step, token, ArtifactRequest(op: "get_list", names: names, direct: true), patience)
+    let list = ask(c, step, token, ArtifactRequest(op: "get_list", names: names), patience)
     if not list.ok: return list.code & ": " & list.detail
     for f in list.ack.files:
       if not safeRel(f.path): return "core named the path " & f.path & ", which is not inside the workspace"
