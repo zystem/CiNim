@@ -2,7 +2,7 @@
 
 A how-to for one task: take the configuration of a shard that runs on the old database schema and put it into a new, empty database of schema v1, and take the tables of the storage service (blobgate) to the rqlite of its own (stage 9 of [database.md](database.md), sections 10 and 12.1). The tool is `tools/move/cfgmove.nim`; what it does to each table of the configuration is `moves` in `tools/move/moveconfig.nim`.
 
-**Run on 2026-12-14** against a scratch cluster of two rqlite 10.9.1 nodes (Docker) that held the old schema with a row in every carried table (`tests/integration/tmoveconfig.nim`, and by hand with the commands below). **Not run:** the live TESTING cluster, an old database that a real old core had written, a real blobgate that wrote the `storage_*` tables (the test makes them from blobgate's own definitions), a core or blobgate started on the result, the Helm steps of a cluster. The old database of the TESTING cluster has not been looked at: whether it is of the schema the tool wants is the first thing `export` says.
+**Run on 2026-12-14** against a scratch cluster of two rqlite 10.9.1 nodes (Docker) that held the old schema with a row in every carried table (`tests/integration/tmoveconfig.nim`, and by hand with the commands below). **Also run on 2026-12-14, read-only, on the live TESTING database** (a core of 2026-11-29, through a port-forward to its rqlite): `export` took it (157 rows: 131 API tokens, 4 secrets, 2 users, 3 triggers, one organisation), its file was imported into a scratch cluster of two nodes, and `storage` copied its 35 rows of `storage_*` into the same scratch cluster. Nothing was written to the live database. That database has **no `schema_migrations`** (the core of that day did not write one), which is why `export` looks at the tables and columns and not only at that record. **Not run:** the move itself in the TESTING cluster (the new release, the new volumes, the switch), a core or blobgate started on the result, the Helm steps.
 
 ## What is carried over, and what is not
 
@@ -16,7 +16,7 @@ The file holds sealed secrets and the hashes of passwords and tokens. It is made
 
 ## What you need
 
-- The old shard's rqlite, reachable by a URL of its HTTP API (a port-forward is a process to start and to stop: stop that one by its PID). The old database must be of the schema of 2026-12-12; `export` checks the checksum of its step 1 and says if it is not.
+- The old shard's rqlite, reachable by a URL of its HTTP API (a port-forward is a process to start and to stop: stop that one by its PID). The old database must be of the old schema (the schema of 2026-11-29 and of 2026-12-12 are the same): `export` looks at the tables and the columns it reads, and at the record of schema steps, which is either not there (the core of before 2026-12-12 wrote none) or step 1 with the checksum the old release wrote; it says what is wrong if not.
 - A new rqlite cluster of schema v1's release, **empty and with new volumes**, and the core of the new release **not started yet**: a core that starts first makes the first administrator and the default profile, and then the import finds rows and refuses. In the chart the core has one replica; scale it to 0 as soon as the release is installed (`kubectl --context <cluster> -n <namespace> scale deploy/cinim-core --replicas=0`), and if it ran, delete the new rqlite's volumes and start it again.
 - The tool: `nim c -d:ssl -p:src --outdir:build tools/move/cfgmove.nim`.
 
@@ -98,8 +98,8 @@ The table `storage_stores` holds the sealed secrets of the stores: blobgate must
 
 | Message (start) | Meaning | What to do |
 |---|---|---|
-| `this database has no schema_migrations` | the URL is not the core's database, or it is older than the numbered steps | check the URL; run the last release of the old core on it first |
-| `this database is not of the schema of 2026-12-12` | the step 1 of its `schema_migrations` has another checksum, or there are more steps | run the last release of the old core, so that it brings the schema there; or this is already schema v1 |
+| `this database is not of the old schema (the table X is missing` or `has no column Y)` | the URL is another database, or the core that wrote it is older than the schema of 2026-11-29 | check the URL; run the last release of the old core on it first |
+| `this database has a record of schema steps that is not the old release's` | its `schema_migrations` has a step 1 with another checksum, or more steps | run the last release of the old core, so that it brings the schema there; or this is already schema v1 |
 | `the file was made for another schema v1` | the file was exported by a build with another schema v1 | export again with the build you import with |
 | `the table X of the new database already has N rows` | the target is not empty (the core started on it, or a move already ran) | delete the volumes of the new rqlite and start it again |
 | `the move failed and what it had written was deleted` | a write was refused (the rest of the message says why) | read the message; the database is empty again; run it again |

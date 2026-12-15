@@ -102,18 +102,71 @@ proc scalar(q: Querier; sql: string): BiggestInt =
 
 # ------------------------------------------------------------------ export
 
+func splitTop(body: string): seq[string] =
+  ## the parts of a column list that are separated by commas outside brackets
+  var depth = 0
+  var cur = ""
+  for ch in body:
+    case ch
+    of '(': (inc depth; cur.add ch)
+    of ')': (dec depth; cur.add ch)
+    of ',':
+      if depth == 0: (result.add cur; cur = "") else: cur.add ch
+    else: cur.add ch
+  if cur.strip.len > 0: result.add cur
+
+proc oldColumns*(): OrderedTable[string, seq[string]] =
+  ## the columns of every table of the old schema, read from its definitions (`oldschema.nim`), in the order they were written
+  const head = "CREATE TABLE IF NOT EXISTS "
+  for st in oldDdl:
+    if not st.startsWith(head): continue
+    let open = st.find('(')
+    let name = st[head.len ..< open].strip
+    let body = st[open + 1 ..< st.rfind(')')]
+    var cols: seq[string]
+    for part in body.splitTop:
+      let word = part.strip.splitWhitespace[0]
+      if word.toUpperAscii notin ["PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "CONSTRAINT"]: cols.add word
+    result[name] = cols
+
+proc tablesRead(): seq[string] =
+  ## the old tables that a query of `moves` or the audit look at
+  for m in moves:
+    if m.oldTable notin result: result.add m.oldTable
+  for t in ["groups", "group_settings", "teams", "audit_log"]:
+    if t notin result: result.add t
+
+proc oldShapeProblems*(q: Querier): seq[string] =
+  ## what a database lacks of the old schema's tables and columns that the export reads (a column it has beyond them does no harm)
+  let want = oldColumns()
+  for t in tablesRead():
+    var have: seq[string]
+    try:
+      for r in q("SELECT name FROM pragma_table_info('" & t & "')").valuesOf: have.add r[0].getStr
+    except CatchableError: discard
+    if have.len == 0:
+      result.add "the table " & t & " is missing"
+      continue
+    var missing: seq[string]
+    for col in want[t]:
+      if col notin have: missing.add col
+    if missing.len > 0: result.add "the table " & t & " has no column " & missing.join(", ")
+
 proc exportConfig*(q: Querier; now: int64): JsonNode =
-  ## The document of the old database. Refuses a database that is not of the old schema as `oldschema.nim` keeps it: the queries below are written for that schema alone.
-  var steps: JsonNode
+  ## The document of the old database. The queries below are written for the old schema as `oldschema.nim` keeps it, so the database is looked at first: the tables and columns it must have, and
+  ## the record of its steps: none (the core before the numbered steps of 2026-12-12 wrote none, and the schema was the same), or step 1 with the checksum the old release wrote.
+  let problems = oldShapeProblems(q)
+  if problems.len > 0:
+    raise newException(MoveError, "this database is not of the old schema (" & problems[0 ..< min(3, problems.len)].join("; ") & (if problems.len > 3: "; and " & $(problems.len - 3) & " more" else: "") &
+      "): the URL may be another database, or the core that wrote it is older than the schema of 2026-11-29: run the last release of the old core on it first")
+  var steps = newJArray()
   try: steps = q("SELECT version, checksum FROM schema_migrations ORDER BY version").valuesOf
-  except CatchableError: steps = newJArray()                  # no such table, or an answer that is an error: the same refusal
-  if steps.len == 0:
-    raise newException(MoveError, "this database has no schema_migrations: it is not a database of the core (or it is older than the numbered steps: run the last release of the old core on it first)")
-  if steps.len != 1 or steps[0][0].getInt != 1 or steps[0][1].getStr != oldStep.checksum:
+  except CatchableError: discard                              # no such table: the core that wrote this database had no numbered steps
+  if steps.len > 0 and (steps.len != 1 or steps[0][0].getInt != 1 or steps[0][1].getStr != oldStep.checksum):
     var seen: seq[string]
-    for s in steps: seen.add "step " & $s[0].getInt & " " & s[1].getStr[0 ..< min(12, s[1].getStr.len)]
-    raise newException(MoveError, "this database is not of the schema of 2026-12-12 (the step 1 with checksum " & oldStep.checksum[0 ..< 12] & "): it holds " & seen.join(", ") &
-      ". Run the last release of the old core on it, so that it brings the schema there, and try again")
+    for st in steps: seen.add "step " & $st[0].getInt & " " & st[1].getStr[0 ..< min(12, st[1].getStr.len)]
+    raise newException(MoveError, "this database has a record of schema steps that is not the old release's (step 1 with checksum " & oldStep.checksum[0 ..< 12] & "): it holds " & seen.join(", ") &
+      ". Run the last release of the old core, so that it brings the schema there, and try again; or this database is on schema v1 already")
   var tables = newJArray()
   for m in moves:
     let r = q(selectOf(m))
@@ -124,7 +177,7 @@ proc exportConfig*(q: Querier; now: int64): JsonNode =
   # the old audit log has no chain: its last record is named so that the first record of the new one can say what it follows
   let last = q("SELECT id, at, actor, action, target, outcome FROM audit_log ORDER BY id DESC LIMIT 1").valuesOf
   let auditLast = if last.len > 0: %*{"id": last[0][0], "digest": toHex(sha256($last[0])).toLowerAscii, "records": scalar(q, "SELECT count(*) FROM audit_log")} else: %*{"id": 0, "digest": "", "records": 0}
-  %*{"format": formatName, "exported_at": now, "source_step": {"version": 1, "checksum": oldStep.checksum}, "target_step": {"version": v1.version, "checksum": v1.checksum},
+  %*{"format": formatName, "exported_at": now, "source_step": {"version": (if steps.len > 0: 1 else: 0), "checksum": (if steps.len > 0: oldStep.checksum else: "")}, "target_step": {"version": v1.version, "checksum": v1.checksum},
      "old_audit": auditLast, "tables": tables}
 
 # ------------------------------------------------------------------ import
