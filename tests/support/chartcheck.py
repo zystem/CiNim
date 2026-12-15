@@ -150,6 +150,16 @@ def check(shard_docs, storage_docs):
         live = host(next((a for c in drill[2] for a in c.get("command", []) if str(a).startswith("http://") and a != "http://127.0.0.1:4001"), None))
         if live != "rqlite":
             faults.append("the restore drill asks %s as the live database, not the shard's rqlite" % live)
+    # the node that restores the backup in the drill: the entrypoint of the rqlite image puts its own data directory after the arguments, and rqlited refuses a bare argument that follows it (found in a cluster, 2026-12-14)
+    if drill:
+        for c in drill[2]:
+            if c["name"] == "rqlite":
+                mounts = [m.get("mountPath") for m in c.get("volumeMounts", []) or []]
+                if (c.get("securityContext") or {}).get("readOnlyRootFilesystem") and "/tmp" not in mounts:
+                    faults.append("the restore drill's rqlite has a read-only root filesystem and nothing mounted on /tmp: it cannot write the backup it downloads")
+                bare = [a for a in c.get("args", []) if not str(a).startswith("-")]
+                if bare:
+                    faults.append("the restore drill's rqlite has arguments that are not flags (%s): the image adds the data directory itself and rqlited refuses an argument after it" % ", ".join(bare))
     # one version, by digest
     def image(pod):
         return next(c["image"] for c in pod[2] if c["name"] == "rqlite")

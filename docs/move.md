@@ -2,7 +2,7 @@
 
 A how-to for one task: take the configuration of a shard that runs on the old database schema and put it into a new, empty database of schema v1, and take the tables of the storage service (blobgate) to the rqlite of its own (stage 9 of [database.md](database.md), sections 10 and 12.1). The tool is `tools/move/cfgmove.nim`; what it does to each table of the configuration is `moves` in `tools/move/moveconfig.nim`.
 
-**Run on 2026-12-14** against a scratch cluster of two rqlite 10.9.1 nodes (Docker) that held the old schema with a row in every carried table (`tests/integration/tmoveconfig.nim`, and by hand with the commands below). **Also run on 2026-12-14, read-only, on the live TESTING database** (a core of 2026-11-29, through a port-forward to its rqlite): `export` took it (157 rows: 131 API tokens, 4 secrets, 2 users, 3 triggers, one organisation), its file was imported into a scratch cluster of two nodes, and `storage` copied its 35 rows of `storage_*` into the same scratch cluster. Nothing was written to the live database. That database has **no `schema_migrations`** (the core of that day did not write one), which is why `export` looks at the tables and columns and not only at that record. **Not run:** the move itself in the TESTING cluster (the new release, the new volumes, the switch), a core or blobgate started on the result, the Helm steps.
+**Run on 2026-12-14** against a scratch cluster of two rqlite 10.9.1 nodes (Docker) that held the old schema with a row in every carried table (`tests/integration/tmoveconfig.nim`, and by hand with the commands below). **Also run on 2026-12-14, read-only, on the live TESTING database** (a core of 2026-11-29, through a port-forward to its rqlite): `export` took it (157 rows: 131 API tokens, 4 secrets, 2 users, 3 triggers, one organisation), its file was imported into a scratch cluster of two nodes, and `storage` copied its 35 rows of `storage_*` into the same scratch cluster. Nothing was written to the live database. That database has **no `schema_migrations`** (the core of that day did not write one), which is why `export` looks at the tables and columns and not only at that record. **The move itself was then done in the TESTING cluster** the same day (the section on Helm below). **Not run:** `helm rollback` to the old release, a run of the self-build that decrypts a secret.
 
 ## What is carried over, and what is not
 
@@ -93,6 +93,43 @@ blobgate wrote its tables (`storage_*`) into the database of the shard; since st
 6. Switch on the backup of the new cluster ([database.md](database.md), section 9).
 
 The table `storage_stores` holds the sealed secrets of the stores: blobgate must run with the same module key after the move.
+
+## On a cluster with Helm: what was done in the TESTING cluster on 2026-12-14
+
+The shard was moved **in place**: the same releases (`cinim-shard` and `cinim-storage`), the same namespace, host and organisations; the new rqlite got new volumes, and the old volumes were left as they were. The window was about 25 minutes. The commands, with the names of the cluster and the namespace left out:
+
+```bash
+# 0. images of main, pushed to the registry the nodes pull from (build-local.sh; the release of docs/deployment.md is the build Pod)
+REGISTRY=<registry>/<owner> tools/image/build-local.sh <tag> core conductor controller ui
+# 1. the Secret of the backup, once (docs/deployment.md, "The backup of rqlite"): cinim-rqlite-backup
+# 2. stop what writes
+kubectl -n <ns> scale deploy/cinim-core deploy/cinim-storage --replicas=0
+# 3. the storage release: its own rqlite is made; blobgate is held (see below) so that it does not read an empty catalogue
+helm -n <ns> upgrade cinim-storage deploy/charts/cinim-storage --reset-then-reuse-values -f hold.yaml
+# 4. export and the copy of the tables of blobgate (port-forwards to the pods of the two rqlites; stop only those processes afterwards)
+build/cfgmove export  --rqlite=http://127.0.0.1:<old> --out=config-move.json
+build/cfgmove storage --from=http://127.0.0.1:<old> --to=http://127.0.0.1:<storage>
+# 5. the shard release on the new images and on a rqlite with a new name, so with new volumes; the core is stopped at once
+helm -n <ns> upgrade <shard release> deploy/charts/cinim-shard --reset-then-reuse-values -f new.yaml
+kubectl -n <ns> scale deploy/cinim-core --replicas=0
+build/cfgmove import --rqlite=http://127.0.0.1:<new> --in=config-move.json
+# 6. blobgate is let go, then the core
+helm -n <ns> upgrade cinim-storage deploy/charts/cinim-storage --reset-then-reuse-values --set blobgate.nodeSelector=null
+kubectl -n <ns> scale deploy/cinim-core --replicas=1
+```
+
+`hold.yaml` is `blobgate.nodeSelector` with a label that no node has, and `new.yaml` is `image.tag`, `rqlite.fullnameOverride: rqlite-v1` and `rqliteUrl: http://rqlite-v1`.
+
+What it showed, and what to do the same way:
+- **`--reset-then-reuse-values`, not `--reuse-values`.** `--reuse-values` keeps the old values and does not add the defaults of keys that the new chart has (`backup` here), so the chart fails with a nil pointer. `--reset-then-reuse-values` (Helm 3.14 and later) takes the defaults of the new chart and puts the values you gave over them. A `helm upgrade --dry-run=server` and a comparison of the rendered manifests with `helm get manifest` showed what would change before anything did.
+- **blobgate is held, not stopped.** The chart refuses `blobgate.replicas: 0` (the schema says at least 1), and blobgate 0.18.0 on an empty catalogue could remove the blocks of objects it does not know. A `nodeSelector` that no node satisfies keeps its Pod Pending until the catalogue is copied. The new blobgate (0.18.0 over the catalogue of 0.14.0) added its columns at start, and `:check` of the store passed with its 33 objects.
+- **The core starts the moment the release is applied** (one replica, fixed in the chart), and a core that reaches an empty database makes the first administrator, after which the import refuses it. It was stopped within seconds of the upgrade and never ran (its Pod was Terminating before its container had started); if one does run, delete the volumes of the new rqlite and start it again.
+- **The new rqlite name makes new volumes** (`storage-rqlite-v1-N`); the old ones (`storage-rqlite-N`) stay with their data for the way back (`helm rollback` to the revision before; not tried) until you say to delete them. The old rqlite is stopped by the upgrade itself.
+- **A transient error in the Raft log of the new cluster.** For about two minutes after the import the leader logged `failed to appendEntries ... i/o timeout` to one follower, which then applied the entries and caught up (all three nodes at index 63). It was not seen again. Not understood: it may be the first large entries (the import is written in requests of 100 rows) on a slow volume.
+- **The restore drill had two faults that only a cluster showed, now fixed:** its restoring node was given the data directory as an argument, and the image adds its own (`arguments after data directory are not accepted`); and its root filesystem is read-only while rqlite writes the downloaded backup into `/tmp` (`read-only file system`). `tests/support/chartcheck.py` sees both now.
+- **A change reached the backup 591, 524 and 544 seconds after it was made** (the drill's marker; the interval is 300 s), so more than one interval, which the drill allows for (it waits up to 25 minutes in all, two uploads). Why it is more than one interval is not known (rqlite uploads when it sees a change, and the leader does it; not looked into). The third drill, after the two faults above were mended, **passed**: integrity ok, 51 tables, step 1 restored and live, the marker, the two rows of `vault_meta`, the chain of the audit.
+
+Checked after the start: the core opened the master secret with the same key (`the master secret is kept in the database, sealed by the key ...`); the administrator's token worked (the tokens were carried); the organisation, its four secrets (names), its three triggers and the audit record `config.import` were there; the controller and the conductor of the organisation were made again by the core; the first backup of the new rqlite (41 kB) reached the store through the S3 door. **Not checked:** the decryption of a secret by a run (no run was started by hand: a script is read from a repository now, and the poll trigger starts the self-build when it looks), and the way back (`helm rollback`).
 
 ## When it refuses
 
