@@ -283,9 +283,7 @@ suite "DAT-004 the requests of the cache on the channel":
       configureStorage("http://module.test:18090", "a-secret-of-the-shard-for-grants", "001", "http://module.test:18091")
       try: body()
       finally: configureStorage("", "", "001")
-    proc direct(op, path: string): ArtifactRequest =
-      result = req(op, path)
-      result.direct = true
+    proc direct(op, path: string): ArtifactRequest = req(op, path)
 
     test "a step saves the key it declared, and a second saver of the key gives way with cache_exists":
       withDirect(proc () =
@@ -305,7 +303,7 @@ suite "DAT-004 the requests of the cache on the channel":
         check handleCache(c, empty, t, "", decls, fixedStoreSet(be), now).failure.code in ["cache_exists", "bad_request"]
         for op in ["put_object", "put_part", "get_block"]:
           check handleCache(c, req(op, "deps-1"), t, "", decls, fixedStoreSet(be), now).failure.code == "bad_request")
-    test "D-61 a shim that can send its bytes straight to the module is given a grant, and the upload is completed only when the digests it reported are those the module made":
+    test "D-61 a shim is given a grant to send its bytes straight to the module, and the upload is completed only when the digests it reported are those the module made":
       configureStorage("http://module.test:18090", "a-secret-of-the-shard-for-grants", "001", "http://module.test:18091")
       defer: configureStorage("", "", "001")
       let t = tenant()
@@ -315,10 +313,6 @@ suite "DAT-004 the requests of the cache on the channel":
       var b = req("put_begin", "deps-1")
       b.size = uint64(data.len)
       b.sha256 = shaOf(data)
-      let plain = handleCache(c, b, t, "", decls, fixedStoreSet(be), now)                       # a shim that cannot use a grant: refused, nothing is started
-      check not plain.accepted and plain.failure.code == "direct_required"
-      check not c.uploadingEntry(t, "", "deps-1").found
-      b.direct = true
       configureStorage("http://module.test:18090", "a-secret-of-the-shard-for-grants", "001", "")      # a shard with no port for shims
       check handleCache(c, b, t, "", decls, fixedStoreSet(be), now).failure.code == "direct_required"
       check not c.uploadingEntry(t, "", "deps-1").found
@@ -348,12 +342,9 @@ suite "DAT-004 the requests of the cache on the channel":
       check not third.accepted                                                                    # (not its key: refused before anything else)
       # the entry is offered for a direct read, with a grant for reading and the path of the object
       var find = req("cache_find", "deps-1")
-      find.direct = true
       let found = handleCache(c, find, t, "", decls, fixedStoreSet(be), now)
       check found.files.len == 1 and found.files[0].grant.startsWith("g1.001.") and found.files[0].direct_path == "/s/mem/" & objectKeyOf(t, "", "deps-1") and found.direct_url == "http://module.test:18091"
       check verifyGrant("a-secret-of-the-shard-for-grants", "001", "mem", objectKeyOf(t, "", "deps-1"), "", "r", found.files[0].grant, now)
-      find.direct = false
-      check handleCache(c, find, t, "", decls, fixedStoreSet(be), now).failure.code == "direct_required"   # a shim that cannot use a grant is not given the entry
 
     test "a size that is not the one announced is refused and nothing stays":
       withDirect(proc () =

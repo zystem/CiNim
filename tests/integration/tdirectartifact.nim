@@ -58,11 +58,11 @@ suite "D-61 the artifacts of a step, sent straight to the storage module":
     discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, opts, created_at, attempt, claimed_at) " &
       "VALUES (?, 't1', ?, ?, 0, 'sh', 'RUNNING', ?, 'alpine', 'true', ?, '1', 1, ?)", newId(), runId, jobId, prof,
       """{"artifacts":{"upload":["dist/**"],"download":["dist"]}}""", now * 1000]])
-    proc req(op, path: string; direct = true): artifactingest.ArtifactRequest =
-      artifactingest.ArtifactRequest(step: artifactingest.StepRef(run_id: runId, seq: 0, attempt: 1), job_token: stepToken(master, runId, 0, 1), op: op, path: path, direct: direct)
+    proc req(op, path: string): artifactingest.ArtifactRequest =
+      artifactingest.ArtifactRequest(step: artifactingest.StepRef(run_id: runId, seq: 0, attempt: 1), job_token: stepToken(master, runId, 0, 1), op: op, path: path)
     let data = "x".repeat(30) & "y".repeat(10)
 
-    test "D-61 put_begin answers with a grant for this upload; a shim that cannot use one, or a shard with no port for shims, is refused (direct_required)":
+    test "D-61 put_begin answers with a grant for this upload; a shard with no port for shims is refused (direct_required)":
       let be = Mem(objects: initTable[string, string]())
       var b = req("put_begin", "dist/a.bin")
       b.size = uint64(data.len)
@@ -75,10 +75,6 @@ suite "D-61 the artifacts of a step, sent straight to the storage module":
       check not verifyGrant(secret, "001", "mem", key, "another-upload", "w", began.grant, now)
       var gone = req("put_abort", "dist/a.bin"); gone.upload_id = began.upload_id
       check handleArtifact(c, gone, master, fixedStoreSet(be)).accepted
-      b.direct = false
-      let plain = handleArtifact(c, b, master, fixedStoreSet(be))
-      check not plain.accepted and plain.failure.code == "direct_required"
-      b.direct = true
       configureStorage("http://module.test:18090", secret, "001", "")                                  # a shard that has not the port for shims
       check handleArtifact(c, b, master, fixedStoreSet(be)).failure.code == "direct_required"
       configureStorage("http://module.test:18090", secret, "001", "http://module.test:18091")
@@ -148,7 +144,4 @@ suite "D-61 the artifacts of a step, sent straight to the storage module":
       check bin.sha256 == shaOf(data)
       let none = offered.files.filterIt(it.path == "dist/empty.txt")[0]
       check none.size == 0 and none.grant.len == 0
-      l.direct = false
-      let plain = handleArtifact(c, l, master, fixedStoreSet(be))
-      check not plain.accepted and plain.failure.code == "direct_required"
     configureStorage("", "", "001")

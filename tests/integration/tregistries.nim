@@ -143,12 +143,12 @@ suite "D-114 registries given to the steps that push":
       check p1.error.len == 0
       let run = co.createRun("return 1", orgId, prof, groupId = p1.id, source = Source(repository: "https://example.test/p1.git", commit: "0123456789abcdef0123456789abcdef01234567", path: ".ci/pipeline.lua", refName: "main"))
       var next = 0'u64
-      proc call(kind, payload: string; key = ""; numbered = false): ExecutorResponse =
+      proc call(kind, payload: string; key = ""): ExecutorResponse =
         var tok = takeRunLease(c, "master", run, "test")
         if tok.len == 0:
           tok = leaseToken("master", run, c.query(%*[["SELECT lease_attempt FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getInt)
         inc next
-        handleCall(c, co, HostCall(run_id: run, lease_token: tok, seq: next, kind: kind, key: key, numbered: numbered, step_no: uint32(next), payload: cast[seq[byte]](payload)), "master")
+        handleCall(c, co, HostCall(run_id: run, lease_token: tok, seq: next, kind: kind, key: key, step_no: uint32(next), payload: cast[seq[byte]](payload)), "master")
       proc ok(r: ExecutorResponse): bool = r.body.kind == ExecutorResponseBodyKind.result
       proc why(r: ExecutorResponse): string = (if r.body.kind == ExecutorResponseBodyKind.failure: r.body.failure.detail else: "")
       proc said(r: ExecutorResponse): string = bytesToStr(r.body.result.result)
@@ -157,7 +157,7 @@ suite "D-114 registries given to the steps that push":
       check said(call("registry", "lan", key = "registry#1")) == "10.0.0.5:5000\n1\n0"
       check "no registry nowhere" in why(call("registry", "nowhere", key = "registry#2"))
       check "without its key" in why(call("registry", "gh"))
-      let step = proc (opts: string): ExecutorResponse = call("job_sh", "job-" & $(next + 1) & "\tkaniko\t\t" & opts & "\techo x", numbered = true)
+      let step = proc (opts: string): ExecutorResponse = call("job_sh", "job-" & $(next + 1) & "\tkaniko\t\t" & opts & "\techo x")
       check "has a login" in why(step("""{"registries":["gh","hub"]}""")) and "protected ref" in why(step("""{"registries":["gh"]}"""))      # the run is not on a protected ref
       check ok(step("""{"registries":["lan"]}"""))                                                                                  # a registry without a login is for everyone
       discard c.execute(%*[["UPDATE runs SET trusted = 1 WHERE id = ?", run]])

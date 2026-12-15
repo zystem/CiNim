@@ -124,7 +124,7 @@ suite "D-86 secrets, trusted refs and privileged profiles":
         if tok.len == 0:
           tok = leaseToken("master", run, c.query(%*[["SELECT lease_attempt FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getInt)
         inc next
-        handleCall(c, co, HostCall(run_id: run, lease_token: tok, seq: next, kind: "job_sh", numbered: true, step_no: uint32(next),
+        handleCall(c, co, HostCall(run_id: run, lease_token: tok, seq: next, kind: "job_sh", step_no: uint32(next),
           payload: cast[seq[byte]]("job-" & $next & "\tkaniko\t" & profile & "\t" & opts & "\techo x")), "master")
       proc ok(r: ExecutorResponse): bool = r.body.kind == ExecutorResponseBodyKind.result
       proc why(r: ExecutorResponse): string = (if r.body.kind == ExecutorResponseBodyKind.failure: r.body.failure.detail else: "")

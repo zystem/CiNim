@@ -56,12 +56,13 @@ message CheckResult {
 }
 
 message HostCall {
+  reserved 6;                        // numbered: every executor gives its step a number (`step_no`) since the tables of step numbers (D-67)
+  reserved "numbered";
   string run_id = 1;
   string lease_token = 2;
   uint64 seq = 3;                    // the journal position this call would occupy
   string kind = 4;
   bytes payload = 5;
-  bool numbered = 6;                 // the executor gave this step a number from its table (docs/parallel.md section 3): `step_no`; false: an executor from before the tables, the number is `seq`
   uint32 step_no = 7;                // the number of the step (StepRef.seq); need not be `seq`, the place in the journal
   string key = 8;                    // the key of the call in the journal (`params#0`); a step's key is made by the core from `step_no`
 }

@@ -136,7 +136,7 @@ suite "SHD-007 runs and controllers per organisation":
         var tok = takeRunLease(c, "master", run, "test")
         if tok.len == 0:
           tok = leaseToken("master", run, c.query(%*[["SELECT lease_attempt FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getInt)
-        handleCall(c, core, HostCall(run_id: run, lease_token: tok, seq: seq, kind: "job_sh", numbered: true, step_no: uint32(seq),
+        handleCall(c, core, HostCall(run_id: run, lease_token: tok, seq: seq, kind: "job_sh", step_no: uint32(seq),
           payload: cast[seq[byte]]("job-1\tkaniko\t" & profile & "\t\techo build")), "master")
       check call(withBuild, rd, "", 0).body.kind == ExecutorResponseBodyKind.result
       check call(withBuild, rd, "build", 1).body.kind == ExecutorResponseBodyKind.result

@@ -84,7 +84,7 @@ suite "D-115 deploy profiles of an organisation":
         if tok.len == 0:
           tok = leaseToken("master", run, c.query(%*[["SELECT lease_attempt FROM run_live WHERE run_id = ?", run]])["results"][0]["values"][0][0].getInt)
         inc next
-        handleCall(c, co, HostCall(run_id: run, lease_token: tok, seq: next, kind: kind, key: "", numbered: true, step_no: uint32(next), payload: cast[seq[byte]](payload)), "master")
+        handleCall(c, co, HostCall(run_id: run, lease_token: tok, seq: next, kind: kind, key: "", step_no: uint32(next), payload: cast[seq[byte]](payload)), "master")
       proc ok(r: ExecutorResponse): bool = r.body.kind == ExecutorResponseBodyKind.result
       proc why(r: ExecutorResponse): string = (if r.body.kind == ExecutorResponseBodyKind.failure: r.body.failure.detail else: "")
       let step = proc (profile: string): ExecutorResponse = call("job_sh", "job-" & $(next + 1) & "\tbusybox\t" & profile & "\t\techo x")

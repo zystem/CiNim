@@ -11,7 +11,7 @@
 ##     off from core (its spool is pulled out through exec before the Pod is removed), timeout from Lua, masking through
 ##     $CICD_MASK, log_max_bytes, application and JVM metrics, an OOM kill.
 ##
-## Core may run on another host that the step Pods can reach (CINIM_CORE_HOST; deploy/host has the systemd units); then the
+## Core may run on another host that the step Pods can reach (CINIM_CORE_HOST; it runs there as a systemd unit `cinim-core` that you made); then the
 ## suite also drives it over ssh (stop/start) and gives the Pods its LogIngest/StepReport addresses. Without it, core runs as a
 ## local process and the Pod-side scenarios are skipped.
 ##
@@ -46,7 +46,7 @@ let
   stepReportPort = if remoteCore: 19742 else: 19762
   logIngestPort = if remoteCore: 19743 else: 19763
   apiPort = if remoteCore: 18081 else: 18091
-  # optional: tools/dev/pf-vlagent.sh / pf-victorialogs.sh port-forwards
+  # optional: addresses of VictoriaLogs and vlagent
   vlagentUrl = getEnv("CINIM_VLAGENT_URL")
   victoriaLogsUrl = getEnv("CINIM_VICTORIALOGS_URL")
   staticShim = getEnv("CINIM_STATIC_SHIM")
@@ -244,7 +244,7 @@ proc putProfile(fields: JsonNode): JsonNode =
     headers = newHttpHeaders({"Content-Type": "application/json"})).body)
 
 proc coreService(action: string) =
-  ## the remote core is a systemd unit on the test host (deploy/host)
+  ## the remote core is a systemd unit `cinim-core` on the test host
   discard execCmd("ssh -o ConnectTimeout=10 root@" & host & " systemctl " & action & " cinim-core")
 
 proc stepLogLines(runId: string): seq[string] =

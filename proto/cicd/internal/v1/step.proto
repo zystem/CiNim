@@ -55,10 +55,12 @@ message ArtifactFile {
 
 message ArtifactRequest {
   reserved 9, 11, 12, 13;            // part, offset, length, data: no block of bytes goes through the core since 2026-10-18 (the baseline of the check was made again)
+  reserved 16;                       // direct: every shim sends its bytes straight to the storage module, so the request no longer says it can
+  reserved "direct";
   Header header = 1;
   StepRef step = 2;
   string job_token = 3;
-  // put_object (a file of no bytes), put_begin (starts a multipart upload; `direct` must be true), put_end (`parts` in order, with the digest of each),
+  // put_object (a file of no bytes), put_begin (starts a multipart upload), put_end (`parts` in order, with the digest of each),
   // put_abort, get_list (`names` of the step's download list; answers with `files`, each with a grant to read it from the storage module)
   string op = 4;
   string path = 5;
@@ -67,7 +69,6 @@ message ArtifactRequest {
   string upload_id = 8;              // put_end, put_abort: what put_begin answered
   repeated ArtifactPart parts = 10;  // put_end
   repeated string names = 14;        // get_list; cache_find: the restore keys (prefixes), in order
-  bool direct = 16;                  // the shim can send the bytes straight to the storage module (D-61): put_begin may answer with a grant, and put_end then names the digest of every part
   bool cache = 15;                   // DAT-004: the request is about the step's cache, not its artifacts: `path` is the cache key, `op` is cache_find (answers with `files`: the entry found, if any),
                                      // put_begin, put_end or put_abort. A key that is stored already is `cache_exists`: a key is immutable
 }

@@ -54,7 +54,7 @@ type
     lastSeen, lastPush: float
     idleSince: float                  ## when it last held no run (0: it holds one)
     draining: bool                    ## told to drain: it gets no more runs
-    image: string                     ## the image it runs from, as it said in its hello ("": an older conductor, taken for up to date)
+    image: string                     ## the image it runs from, as it said in its hello ("": a conductor that does not know its image, e.g. one started by hand: taken for up to date)
 
   Hub = object
     co: Core

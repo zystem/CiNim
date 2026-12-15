@@ -72,9 +72,8 @@ proc offerRead(f: var ArtifactFile; store, key: string) =
   f.grant = g
   f.direct_path = directPath(store, key)
 
-proc directRefusal(req: ArtifactRequest): ArtifactAck =
+proc directRefusal(): ArtifactAck =
   ## The bytes go straight between the shim and the storage module (D-61); this request cannot be served otherwise. An accepted ack when it can.
-  if not req.direct: return refuse("direct_required", "the bytes go straight between the shim and the storage module; this shim does not say it can (an old shim: build it again)")
   if directUrl().len == 0: return refuse("direct_required", "this shard has no port for shims on the storage module (storage.directUrl), so it stores no artifacts and no caches")
   ack()
 
@@ -108,7 +107,7 @@ proc handleCache*(c: var RqClient; req: ArtifactRequest; tenant, scope: string; 
     let found = c.findEntry(tenant, scope, key, d[0].restoreKeys, now)
     result = ack()
     if found.found:
-      let need = directRefusal(req)
+      let need = directRefusal()
       if not need.accepted: reset(result); return need
       var f = ArtifactFile(path: found.key, size: uint64(found.size), sha256: found.sha256)
       f.offerRead(found.store, found.s3Key)
@@ -119,7 +118,7 @@ proc handleCache*(c: var RqClient; req: ArtifactRequest; tenant, scope: string; 
     if not ds.maySave(key): return refuse("not_declared", key & " is not a cache key this step declared")
     case req.op
     of "put_begin":
-      let need = directRefusal(req)
+      let need = directRefusal()
       if not need.accepted: return need
       if req.size == 0: return refuse("bad_request", "a cache entry has bytes")
       if req.size > uint64(maxEntryBytes): return refuse("too_big", "a cache entry is at most " & $maxEntryBytes & " bytes")
@@ -202,7 +201,7 @@ proc handleArtifact*(c: var RqClient; req: ArtifactRequest; master: string; ss: 
       for f in found:
         var af = ArtifactFile(path: f.path, size: uint64(f.size), sha256: f.sha256)
         if f.size > 0:               # a file of no bytes is nowhere in the store and needs no grant
-          let need = directRefusal(req)
+          let need = directRefusal()
           if not need.accepted: reset(result); return need
           af.offerRead(f.store, f.key)
           if af.grant.len == 0: reset(result); return refuse("direct_required", "no grant can be made to read " & f.path & " (the store of the artifact has no name)")
@@ -217,7 +216,7 @@ proc handleArtifact*(c: var RqClient; req: ArtifactRequest; master: string; ss: 
     of "put_object", "put_begin":
       if req.op == "put_object" and req.size != 0: return refuse("bad_request", "put_object is for a file of no bytes; the bytes of any other go straight to the storage module")
       if req.op == "put_begin":
-        let need = directRefusal(req)
+        let need = directRefusal()
         if not need.accepted: return need
         if req.size == 0: return refuse("bad_request", "a file of no bytes is put with put_object")
       if req.size > uint64(maxObjectBytes): return refuse("too_big", path & " is bigger than " & $maxObjectBytes & " bytes")

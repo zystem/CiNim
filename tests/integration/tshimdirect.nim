@@ -126,7 +126,7 @@ suite "D-61 the shim sends its bytes straight to the storage module":
     proc fetch(path: string; size: int): tuple[err, sha: string] =
       let cl = client()
       defer: cl.close()
-      let list = ask(cl, step, token, ArtifactRequest(op: "get_list", names: @[path.split('/')[0]], direct: true), 30)
+      let list = ask(cl, step, token, ArtifactRequest(op: "get_list", names: @[path.split('/')[0]]), 30)
       for f in list.ack.files:
         if f.path == path:
           let dest = work / ("got_" & path.replace('/', '_'))
@@ -164,7 +164,7 @@ suite "D-61 the shim sends its bytes straight to the storage module":
       let cl = client()
       defer: cl.close()
       let data = blob(3000, 4)
-      let began = ask(cl, step, token, ArtifactRequest(op: "put_begin", path: "bad/x.bin", size: uint64(data.len), sha256: shaOf(data), direct: true), 30)
+      let began = ask(cl, step, token, ArtifactRequest(op: "put_begin", path: "bad/x.bin", size: uint64(data.len), sha256: shaOf(data)), 30)
       check began.ok and began.ack.grant.len > 0
       let d = newDirectClient(began.ack.direct_url)
       # the bytes are not the ones whose digest was sent: the module's own check
