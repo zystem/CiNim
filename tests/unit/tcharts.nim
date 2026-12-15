@@ -93,6 +93,37 @@ suite "docs/database.md 10 the databases of the shard and of the storage service
       let off = render("cinim-shard", "cinim-shard", shardArgs, @["--set", "backup.restoreDrill.enabled=false"])
       check off.code == 0 and "rqlite-restore-drill" notin off.output
       check check(@["--set", "backup.restoreDrill.enabled=false"], @[]).code == 0
+    test "NFR-007 an argument that is not a flag in the node of the drill that restores is seen (the image adds the data directory, and rqlited refuses what follows it)":
+      let shard = render("cinim-shard", "cinim-shard", shardArgs, @[])
+      let storage = render("cinim-storage", "cinim-storage", storageArgs, @[])
+      check shard.code == 0 and storage.code == 0
+      var broken: seq[string]
+      for line in shard.output.splitLines:
+        broken.add line
+        if "- -auto-restore=/config/restore.json" in line: broken.add line.replace("-auto-restore=/config/restore.json", "/rqlite/file/data")
+      inc n
+      let fa = dir / ("shard" & $n & ".yaml")
+      let fb = dir / ("storage" & $n & ".yaml")
+      writeFile(fa, broken.join("\n"))
+      writeFile(fb, storage.output)
+      let r = run(python, @["-I", root / "tests" / "support" / "chartcheck.py", fa, fb])
+      check r.code == 1 and "arguments that are not flags" in r.output
+    test "NFR-007 a node of the drill with a read-only root filesystem and no /tmp is seen (rqlite writes the backup it downloads into /tmp)":
+      let shard = render("cinim-shard", "cinim-shard", shardArgs, @[])
+      let storage = render("cinim-storage", "cinim-storage", storageArgs, @[])
+      check shard.code == 0 and storage.code == 0
+      var broken: seq[string]
+      for line in shard.output.splitLines:
+        if "mountPath: /tmp" in line: continue
+        broken.add line
+      check broken.len < shard.output.splitLines.len
+      inc n
+      let fa = dir / ("shard" & $n & ".yaml")
+      let fb = dir / ("storage" & $n & ".yaml")
+      writeFile(fa, broken.join("\n"))
+      writeFile(fb, storage.output)
+      let r = run(python, @["-I", root / "tests" / "support" / "chartcheck.py", fa, fb])
+      check r.code == 1 and "nothing mounted on /tmp" in r.output
     test "NFR-012 a service on a database of your own: no rqlite is made, and the chart asks nothing of the policy":
       let own = render("cinim-storage", "cinim-storage", storageArgs, @["--set", "rqlite.enabled=false", "--set", "blobgate.rqliteUrl=http://db.example.test:4001"])
       check own.code == 0

@@ -51,6 +51,7 @@ spec:
           volumes:
             - {name: drill, emptyDir: {}}
             - {name: data, emptyDir: {}}
+            - {name: tmp, emptyDir: {}}                  # rqlite writes the backup it downloads into /tmp, and the root filesystem of these containers is read-only (found 2026-12-14 in the TESTING cluster)
             - name: restore
               secret: {secretName: rqlite-restore-drill, defaultMode: 0440}
           initContainers:
@@ -76,11 +77,12 @@ spec:
                 - -raft-addr=127.0.0.1:4002
                 - -raft-adv-addr=127.0.0.1:4002
                 - -auto-restore=/config/restore.json
-                - /rqlite/file/data
+                # no data directory here: the entrypoint of the image adds its own (/rqlite/file/data) after these arguments, and rqlited refuses an argument that follows it (found 2026-12-14 in the TESTING cluster)
               env:
                 {{- toYaml .Values.rqlite.extraEnv | nindent 16 }}
               volumeMounts:
                 - {name: data, mountPath: /rqlite/file}
+                - {name: tmp, mountPath: /tmp}
                 - {name: restore, mountPath: /config, readOnly: true}
               securityContext: *drillSecurity
               resources:
