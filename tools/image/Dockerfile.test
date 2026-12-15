@@ -22,7 +22,7 @@ FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f1
 ARG BUF_VERSION=v1.75.0
 RUN GOBIN=/out CGO_ENABLED=0 go install -trimpath "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}"
 
-FROM nimlang/nim:2.4.0@sha256:e35e49da9bb8a5d4562f9c4f8afc1945c9cdeb525b2a9b3e76431d0556ac0c8f
+FROM ghcr.io/zystem/nim-upstream:2.4.0@sha256:90010b41fe07ef09c9f489062cf04e5b7cbbeeafb03d90058588deab46f2798c
 # slapd and ldap-utils (the directory of the LDAP test, tldap, as processes). The post-installation script of slapd makes /var/run/slapd and fails in a build by Kaniko (in the pipeline: "cannot create
 # directory", whatever is made before it in the same RUN), which leaves the package unconfigured but unpacked: tldap starts slapd with a configuration of its own, so that is enough, and the build says
 # what it needs is there instead of stopping on the script.
