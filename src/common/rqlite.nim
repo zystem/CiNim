@@ -132,6 +132,10 @@ proc outcomeOf(e: ref Exception): RqOutcome =
   elif e of RqTransportError: (ref RqTransportError)(e).outcome
   else: roUnknown
 
+proc ambiguous*(e: ref Exception): bool =
+  ## the write that raised `e` may have been applied (`roUnknown`): the caller finds out what came of it by reading the key of the operation (docs/database.md, 6.8)
+  outcomeOf(e) == roUnknown
+
 proc post(c: var RqClient; path: string; body: JsonNode; isRead: bool; retry: bool): JsonNode =
   ## sends the call, and again after a failure that the kind of call allows, with a pause that grows (100 ms to 1 s), while the budget lasts
   discard statCalls.fetchAdd(1)
