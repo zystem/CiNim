@@ -1,0 +1,3 @@
+# Read by ClusterFuzzLite: the language of the targets (a C program with libFuzzer: the Nim is compiled through C) and the operating system of the builder and the runner (the FROM line of the Dockerfile)
+language: c++
+base_os_version: ubuntu-24-04

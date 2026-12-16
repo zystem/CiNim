@@ -1,0 +1,39 @@
+name: ClusterFuzzLite (long run)
+
+# The long fuzzing run (ClusterFuzzLite, "batch" mode) of the fuzz targets of tests/fuzz/targets.nim on the default branch, with AddressSanitizer: every night, and by hand. Its time is shared by the
+# targets; the corpus it grows is kept between runs and the short run of every pull request (cflite_pr.yml) starts from it. A find fails the run and is shown in code scanning; its input goes to
+# tests/fuzz/regressions/<target>/ with the fix (see tools/test/fuzz.sh). The minute is the project's own (not :00, not the minute of another project).
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cflite-batch
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Build the fuzz targets
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: c++
+          sanitizer: address
+      - name: Run the fuzz targets
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 14400
+          mode: batch
+          sanitizer: address
+          output-sarif: true
