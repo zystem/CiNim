@@ -59,7 +59,16 @@ proc confirmTotp*(c: var RqClient; kek: KekProvider; user, code: string; now: in
     let r = newRecoveryCode()
     codes.add r
     hashes.add secretHash(r.replace("-", ""))
-  discard c.execute(%*[["UPDATE user_mfa SET enabled = 1, last_counter = ?, recovery = ? WHERE user_name = ?", ok.counter, hashes.join("\n"), user]])
+  # `enabled = 0` in the condition: the first confirmation wins, a second one that comes at the same time makes no other codes. An error that may have been applied is settled by reading
+  # the row: it holds these very hashes, so the person is given the codes that were written (docs/database.md, 6.6)
+  var done = false
+  try:
+    done = c.execute(%*[["UPDATE user_mfa SET enabled = 1, last_counter = ?, recovery = ? WHERE user_name = ? AND enabled = 0", ok.counter, hashes.join("\n"), user]])["results"][0]{"rows_affected"}.getInt > 0
+  except RqError, RqTransportError:
+    if not getCurrentException().ambiguous: raise
+    let row = c.query(%*[["SELECT enabled, recovery FROM user_mfa WHERE user_name = ?", user]])["results"][0]{"values"}
+    done = row != nil and row.len > 0 and row[0][0].getInt > 0 and row[0][1].getStr == hashes.join("\n")
+  if not done: return (false, "two-step login is on already", @[])
   (true, "", codes)
 
 proc disableMfa*(c: var RqClient; user: string) =
@@ -122,8 +131,16 @@ proc checkSecondFactor*(c: var RqClient; kek: KekProvider; user, code: string; n
     let ok = verifyTotp(secret, given, now, v[0][1].getBiggestInt)
     if not ok.ok: return mcWrong
     # the code is spent: moving the counter is a compare-and-swap, so two logins with one code cannot both pass
-    let r = c.execute(%*[["UPDATE user_mfa SET last_counter = ? WHERE user_name = ? AND last_counter = ?", ok.counter, user, v[0][1].getBiggestInt]])
-    return if r["results"][0]{"rows_affected"}.getInt > 0: mcOk else: mcWrong
+    # an error that may have been applied is settled by reading the counter: it is the one of this code, so it was moved by this call (a second login with the same code finds it moved
+    # and is refused, as before)
+    var moved = false
+    try:
+      moved = c.execute(%*[["UPDATE user_mfa SET last_counter = ? WHERE user_name = ? AND last_counter = ?", ok.counter, user, v[0][1].getBiggestInt]])["results"][0]{"rows_affected"}.getInt > 0
+    except RqError, RqTransportError:
+      if not getCurrentException().ambiguous: raise
+      let row = c.query(%*[["SELECT last_counter FROM user_mfa WHERE user_name = ?", user]])["results"][0]{"values"}
+      moved = row != nil and row.len > 0 and row[0][0].getBiggestInt == ok.counter
+    return if moved: mcOk else: mcWrong
   if v == nil or v.len == 0: return mcWrong
   let h = secretHash(given.toUpperAscii.replace("-", "").replace(" ", ""))
   var left: seq[string]
@@ -133,8 +150,16 @@ proc checkSecondFactor*(c: var RqClient; kek: KekProvider; user, code: string; n
     if x == h and not found: found = true
     else: left.add x
   if not found: return mcWrong
-  let r = c.execute(%*[["UPDATE user_mfa SET recovery = ? WHERE user_name = ? AND recovery = ?", left.join("\n"), user, v[0][2].getStr]])
-  if r["results"][0]{"rows_affected"}.getInt > 0: mcOk else: mcWrong
+  # the code is spent by a compare-and-swap of the whole list. An error that may have been applied is settled by reading the list: it is the one this call wrote, so the code was spent by it
+  # and the person is let in (a code spent and a login refused is a code lost; docs/database.md, 6.6)
+  var spent = false
+  try:
+    spent = c.execute(%*[["UPDATE user_mfa SET recovery = ? WHERE user_name = ? AND recovery = ?", left.join("\n"), user, v[0][2].getStr]])["results"][0]{"rows_affected"}.getInt > 0
+  except RqError, RqTransportError:
+    if not getCurrentException().ambiguous: raise
+    let row = c.query(%*[["SELECT recovery FROM user_mfa WHERE user_name = ?", user]])["results"][0]{"values"}
+    spent = row != nil and row.len > 0 and row[0][0].getStr == left.join("\n") and left.join("\n") != v[0][2].getStr
+  if spent: mcOk else: mcWrong
 
 proc recoveryLeft*(c: var RqClient; user: string): int =
   let v = c.query(%*[["SELECT recovery FROM user_mfa WHERE user_name = ?", user]])["results"][0]{"values"}
@@ -150,14 +175,6 @@ proc beginKey*(c: var RqClient; cfg: WebauthnConfig; user: string; now: int64): 
   let ids = c.keyIds(user)
   if ids.len >= maxKeys: return (false, "at most " & $maxKeys & " keys: remove one first", nil)
   (true, "", creationOptions(cfg, user, c.newChallenge(user, "create", now), ids))
-
-proc issueRecovery(c: var RqClient; user: string; now: int64): seq[string] =
-  var hashes: seq[string]
-  for _ in 0 ..< recoveryCodes:
-    let r = newRecoveryCode()
-    result.add r
-    hashes.add secretHash(r.replace("-", ""))
-  discard c.execute(%*[["INSERT INTO user_mfa (user_name, enabled, last_counter, recovery, created_at) VALUES (?, 0, 0, ?, ?) ON CONFLICT(user_name) DO UPDATE SET recovery = excluded.recovery", user, hashes.join("\n"), now * 1000]])
 
 func cleanName(name: string): string =
   for ch in name:
@@ -178,11 +195,30 @@ proc finishKey*(c: var RqClient; cfg: WebauthnConfig; user, name: string; answer
   let label = block:
     let n = cleanName(name)
     if n.len > 0: n else: "key " & r.credential.id[0 ..< min(6, r.credential.id.len)]
-  let put = c.execute(%*[["INSERT OR IGNORE INTO webauthn_credentials (id, user_name, public_key, sign_count, name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                          r.credential.id, user, b64url(r.credential.x & r.credential.y), int64(r.credential.signCount), label, now * 1000]])
-  if put["results"][0]{"rows_affected"}.getInt == 0: return (false, "that key is registered already", @[])
-  let hadRecovery = c.recoveryLeft(user) > 0
-  (true, "", (if hadRecovery: @[] else: c.issueRecovery(user, now)))
+  # The key and the recovery codes are one transaction: the codes are written only with a key that was new (`changes()` of the INSERT before) and only for a person who has none, and the
+  # person is given the ones written. An error that may have been applied is settled by reading: the key is there, and the list holds these hashes or it does not (docs/database.md, 6.6).
+  var codes, hashes: seq[string]
+  for _ in 0 ..< recoveryCodes:
+    let code = newRecoveryCode()
+    codes.add code
+    hashes.add secretHash(code.replace("-", ""))
+  let list = hashes.join("\n")
+  let batch = %*[
+    ["INSERT OR IGNORE INTO webauthn_credentials (id, user_name, public_key, sign_count, name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+     r.credential.id, user, b64url(r.credential.x & r.credential.y), int64(r.credential.signCount), label, now * 1000],
+    ["INSERT INTO user_mfa (user_name, enabled, last_counter, recovery, created_at) SELECT ?, 0, 0, ?, ? WHERE changes() > 0 " &
+     "AND NOT EXISTS (SELECT 1 FROM user_mfa WHERE user_name = ? AND recovery != '') ON CONFLICT(user_name) DO UPDATE SET recovery = excluded.recovery",
+     user, list, now * 1000, user]]
+  try:
+    let res = c.execute(batch, transaction = true)["results"]
+    if res[0]{"rows_affected"}.getInt == 0: return (false, "that key is registered already", @[])
+    return (true, "", (if res[1]{"rows_affected"}.getInt > 0: codes else: @[]))
+  except RqError, RqTransportError:
+    if not getCurrentException().ambiguous: raise
+    let have = c.query(%*[["SELECT (SELECT count(*) FROM webauthn_credentials WHERE id = ? AND user_name = ?), COALESCE((SELECT recovery FROM user_mfa WHERE user_name = ?), '')",
+                           r.credential.id, user, user]])["results"][0]{"values"}
+    if have == nil or have.len == 0 or have[0][0].getInt == 0: raise                  # the key is not there: nothing was applied
+    return (true, "", (if have[0][1].getStr == list: codes else: @[]))
 
 proc listKeys*(c: var RqClient; user: string): JsonNode =
   result = newJArray()

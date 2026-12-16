@@ -63,13 +63,22 @@ proc loadPolicy*(c: var RqClient; profileId: string): RetryPolicy =
 
 # ------------------------------------------------------------------ run creation and lookup (REST API)
 
-proc createRun*(co: Core; script: string; tenantId = "t1"; profileId = ""; params: seq[(string, string)] = @[]; triggerId = ""; groupId = ""; source = Source(); actor = ""; approval = ApprovalSpec(); parentRunId = ""; parentKey = ""; scriptPending = false): string =
+type ScheduleClaim* = object
+  ## the firing of a schedule by the clock, claimed in the same transaction that makes the run (docs/database.md, 6.6): the trigger's `last_fired_at` moves from `fromMs` to `toMs`, its
+  ## `last_run_id` is the new run, and the run is written only if that move was made. A firing that was claimed and has no run, or a run that has no claim, cannot be left behind by a crash or by a
+  ## lost answer.
+  triggerId*: string
+  fromMs*, toMs*: int64
+  lastResult*: string
+
+proc createRun*(co: Core; script: string; tenantId = "t1"; profileId = ""; params: seq[(string, string)] = @[]; triggerId = ""; groupId = ""; source = Source(); actor = ""; approval = ApprovalSpec(); parentRunId = ""; parentKey = ""; scriptPending = false; claim = ScheduleClaim()): string =
   ## `tenantId` is the organisation's id and `profileId` its execution profile (SHD-007); without them the run belongs to the
   ## shard's default tenant and profile (single-tenant setups and tests). `groupId` is the group the run belongs to (PRJ-001, D-54; "" = the organisation itself).
   ## `actor` is who started it (`actorOf`: `user:<name>`, `token:<id>`, `trigger:<id>` for a trigger that fired by itself; D-92 "only their own runs" asks for it).
   ## `approval` (D-93) makes the run wait, in the state WAITING, for that many approvals before it starts: it is ABORTED at once when fewer people than that could give them.
   ## `parentRunId` and `parentKey` say which `ci.trigger` call of which run made this one; `scriptPending` that `script` is not read yet (it is empty, and the run is not led until `fillScripts` has read it).
   ## `source` says where `script` was read from when it was read from a repository (D-63): the repository, the SHA of the commit, the path; the run keeps it (PIP-001) and the script sees it as `run.source`.
+  ## `claim` (a schedule's firing) makes the move of the trigger's clock part of the transaction; the answer is "" when the clock was not where the claim said (the firing is somebody else's), and no run is made.
   var c = newRq(co.rqliteUrl)
   result = newId()
   let now = getTime().toUnix()
@@ -107,15 +116,30 @@ proc createRun*(co: Core; script: string; tenantId = "t1"; profileId = ""; param
   let runProfile = if profileId.len > 0: profileId else: co.profileId
   let digest = if scriptPending: "" else: bundleDigest(script, currentApiVersion)
   var batch = newJArray()
+  let claimed = claim.triggerId.len > 0
+  # a claimed run is written only where the claim was made: `last_run_id` of the trigger is the id of this run (set by the first statement, and by nothing else)
+  let guard = " WHERE EXISTS (SELECT 1 FROM triggers WHERE id = ? AND last_run_id = ?)"
+  if claimed:
+    batch.add %*["UPDATE triggers SET last_fired_at = ?, last_run_id = ?, last_result = ? WHERE id = ? AND last_fired_at = ?", claim.toMs, result, claim.lastResult, claim.triggerId, claim.fromMs]
   if not scriptPending: batch.add bundleStatement(digest, script, currentApiVersion, now)
-  batch.add %*["INSERT OR IGNORE INTO runs (id, tenant_id, group_id, trigger_id, parent_run_id, parent_key, actor_id, profile_id, bundle_digest, source_repository, source_commit, source_path, source_ref, source_base, " &
+  var runStmt = %*["INSERT OR IGNORE INTO runs (id, tenant_id, group_id, trigger_id, parent_run_id, parent_key, actor_id, profile_id, bundle_digest, source_repository, source_commit, source_path, source_ref, source_base, " &
     "params, api_version, trusted, approval_required, approval_deadline, state, fail_code, fail_message, created_at, updated_at, finished_at, version) " &
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+    (if claimed: "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1" & guard else: "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)"),
     result, tenantId, groupId, triggerId, parentRunId, parentKey, actor, runProfile, digest, source.repository, source.commit, source.path, source.refName, base,
     (if params.len > 0: toJson(params) else: ""), currentApiVersion, (if trusted: 1 else: 0), approval.required, deadline * 1000, initial, failCode, failMessage,
     now * 1000, now * 1000, (if initial == protoName(rsAborted): now * 1000 else: 0'i64)]
-  batch.add %*["INSERT OR IGNORE INTO run_live (run_id, tenant_id, profile_id, script_pending) VALUES (?, ?, ?, ?)", result, tenantId, runProfile, (if scriptPending: 1 else: 0)]
-  discard c.execute(batch, transaction = true)
+  var liveStmt = %*["INSERT OR IGNORE INTO run_live (run_id, tenant_id, profile_id, script_pending) " &
+    (if claimed: "SELECT ?, ?, ?, ?" & guard else: "VALUES (?, ?, ?, ?)"), result, tenantId, runProfile, (if scriptPending: 1 else: 0)]
+  if claimed:
+    for st in [runStmt, liveStmt]:
+      st.add %claim.triggerId
+      st.add %result
+  batch.add runStmt
+  batch.add liveStmt
+  let written = c.execute(batch, transaction = true)
+  if claimed and written["results"][0]{"rows_affected"}.getInt == 0:
+    reset(result)                              # the claim was not made: no run (and `reset` for the leak of `return` after `result` was written, tests/unit/tleakshapes.nim)
+    return
   kickProfile(if profileId.len > 0: profileId else: co.profileId)     # after the script: a conductor of the organisation takes it at once
 
 var maxUnfinishedRuns* = (try: parseInt(getEnv("CINIM_MAX_UNFINISHED_RUNS", "65000")) except ValueError: 65000)
@@ -163,25 +187,46 @@ type ApprovalOutcome* = enum
   aoNotFound, aoNotWaiting, aoOwnRun, aoAlreadyAnswered, aoGiven, aoApproved, aoRejected
 
 proc answerApproval*(c: var RqClient; runId, user, decision, comment: string; now: int64): tuple[outcome: ApprovalOutcome, state: string, have, required: int] =
-  ## D-93: a person's answer to a run that waits for approval. The run is read, the author is refused, the answer is written once for each person; with enough approvals the run is RUNNING
+  ## D-93: a person's answer to a run that waits for approval. The run is read, the author is refused, the answer is written once for each person; with enough approvals the run is QUEUED
   ## (a conductor takes it at once), with one rejection it is ABORTED. Whether the caller holds `run.approve` is the API\'s to check.
+  ## The answer and the move of the run are one transaction (docs/database.md, 6.6): the move is decided by the rows of the table inside the batch, so an answer that was applied is never
+  ## left without it (a crash between the two calls left a run that waited for ever, with all its approvals), and the same answer sent again changes nothing. An error that may have been
+  ## applied is settled by reading the person's own row: it is there with the decision that was asked for, or it is not.
   let r = c.query(%*[["SELECT state, approval_required, COALESCE(actor_id, '') FROM runs WHERE id = ?", runId]])["results"][0]{"values"}
   if r == nil or r.len == 0: return (aoNotFound, "", 0, 0)
   let was = r[0][0].getStr
   let need = r[0][1].getInt
   if was != protoName(rsWaiting) or need == 0: return (aoNotWaiting, was, 0, need)
   if r[0][2].getStr == "user:" & user: return (aoOwnRun, was, 0, need)
-  let ins = c.execute(%*[["INSERT OR IGNORE INTO run_approvals (run_id, user_name, tenant_id, decision, comment, at) SELECT id, ?, tenant_id, ?, ?, ? FROM runs WHERE id = ?", user, decision, comment, now * 1000, runId]])
-  if ins["results"][0]{"rows_affected"}.getInt == 0: return (aoAlreadyAnswered, was, 0, need)
+  let waiting = protoName(rsWaiting)
+  let batch = %*[
+    ["INSERT OR IGNORE INTO run_approvals (run_id, user_name, tenant_id, decision, comment, at) SELECT id, ?, tenant_id, ?, ?, ? FROM runs WHERE id = ? AND state = ?",
+     user, decision, comment, now * 1000, runId, waiting],
+    ["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = 'rejected', fail_message = ? WHERE id = ? AND state = ? " &
+     "AND EXISTS (SELECT 1 FROM run_approvals WHERE run_id = ? AND decision = 'reject')",
+     protoName(rsAborted), now * 1000, now * 1000, "rejected by " & user & (if comment.len > 0: ": " & comment else: ""), runId, waiting, runId],
+    ["UPDATE runs SET state = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = ? AND approval_required > 0 " &
+     "AND (SELECT count(*) FROM run_approvals WHERE run_id = ? AND decision = 'approve') >= approval_required",
+     protoName(rsQueued), now * 1000, runId, waiting, runId]]
+  var inserted = -1                          # -1: not known (the answer of rqlite was lost)
+  try:
+    inserted = c.execute(batch, transaction = true)["results"][0]{"rows_affected"}.getInt
+  except RqError, RqTransportError:
+    if not getCurrentException().ambiguous: raise
+  let after = c.query(%*[["SELECT state, (SELECT decision FROM run_approvals WHERE run_id = ? AND user_name = ?), " &
+                          "(SELECT count(*) FROM run_approvals WHERE run_id = ? AND decision = 'approve') FROM runs WHERE id = ?", runId, user, runId, runId]])["results"][0]{"values"}
+  if after == nil or after.len == 0: return (aoNotFound, "", 0, need)
+  let state = after[0][0].getStr
+  let mine = after[0][1].getStr
+  let have = after[0][2].getInt
+  if mine.len == 0: return (aoNotWaiting, state, have, need)             # the run moved on before the answer could be written
+  if mine != decision: return (aoAlreadyAnswered, state, have, need)       # the person answered the other way before: the first answer stands
   if decision == "reject":
-    discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = 'rejected', fail_message = ? WHERE id = ? AND state = ?",
-                          protoName(rsAborted), now * 1000, now * 1000, "rejected by " & user & (if comment.len > 0: ": " & comment else: ""), runId, protoName(rsWaiting)]])
-    return (aoRejected, protoName(rsAborted), 0, need)
-  let have = c.query(%*[["SELECT count(*) FROM run_approvals WHERE run_id = ? AND decision = 'approve'", runId]])["results"][0]{"values"}[0][0].getInt
-  if have < need: return (aoGiven, was, have, need)
-  let go = c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = ?", protoName(rsQueued), now * 1000, runId, protoName(rsWaiting)]])
-  if go["results"][0]{"rows_affected"}.getInt > 0: kickProfile(profileOfRun(c, runId, ""))
-  (aoApproved, protoName(rsQueued), have, need)
+    return ((if state == protoName(rsAborted): aoRejected else: aoNotWaiting), state, 0, need)
+  if state == waiting:
+    return ((if inserted == 0: aoAlreadyAnswered else: aoGiven), state, have, need)
+  if state == protoName(rsQueued): kickProfile(profileOfRun(c, runId, ""))
+  (aoApproved, state, have, need)
 
 proc sweepApprovals*(c: var RqClient; now: int64): int =
   ## D-93, each beat of the core: a run whose time to be approved has passed is TIMED_OUT; one that has no person left who could give the approvals it still needs is ABORTED

@@ -5,6 +5,7 @@ import common/rqlite
 import core/[schema, apiauth, secretvault, kekprovider, mfa, totp, webauthn]
 import ../support/fakeauthn
 import ../support/testkek
+import ../support/rqrelay
 
 let url = getEnv("CINIM_RQLITE_URL")
 let sharedSfx = newId()[^6 .. ^1].toLowerAscii          # the vault of the pseudo organisation ~mfa is sealed by one key: both suites use the same
@@ -208,3 +209,99 @@ suite "D-103 the ticket between the password and the second factor":
       let tk3 = c.issueTicket("somebody", t0)
       check c.spendTicket(tk3) and not c.spendTicket(tk3) and c.ticketUser(tk3, t0 + 1) == ""
       check c.ticketUser("not-a-ticket", t0) == ""
+
+suite "NFR-001 the second factor under what rqlite's forwarding does to a call":
+  ## the owner's rule of 2026-12-09, docs/database.md 6.6: a recovery code that was spent and reported as an error, the codes that were written and never shown, a key that was kept
+  ## with no codes. tests/support/rqrelay.nim makes the lost answer on purpose (rqlite 10.7.0 and later does not apply a forwarded call twice, so `rmTwice` is not asked for here)
+  if url.len == 0:
+    echo "  skipped: CINIM_RQLITE_URL is not set"
+  else:
+    var c = newRq(url)                    # the plain setup and the reads: straight to rqlite
+    migrate(c)
+    setDekCacheSeconds(0.0)
+    let sfx = sharedSfx
+    let kek = derivedKek("mfa-key-" & sfx)
+    let t0 = 1_800_000_000'i64
+    let cfg = WebauthnConfig(rpId: "ci.example.org", rpName: "CiNim", origins: @["https://ci.example.org"])
+    let origin = "https://ci.example.org"
+    let port = 20000 + getCurrentProcessId() mod 1000          # below the kernel's own range (32768); asked for free by startRelay
+    startRelay(port, url)
+    var r = newRq("http://127.0.0.1:" & $port)                 # the calls under test: through the relay
+    var n = 0
+    proc person(): string =
+      inc n
+      let name = "r" & sfx & $n
+      check c.createUser(name, "dev", "a-long-password-of-" & name, t0, "org:acme-" & sfx)
+      name
+    proc codeAt(secretB32: string; t: int64): string = hotp(base32Decode(secretB32), counterAt(t))
+    proc withApp(): tuple[user: string, secret: string, codes: seq[string]] =
+      let u = person()
+      let e = c.enrollTotp(kek, u, "CiNim", t0)
+      let cf = c.confirmTotp(kek, u, codeAt(e.secret, t0), t0)
+      check cf.ok
+      (u, e.secret, cf.recovery)
+
+    test "NFR-001 a recovery code that was spent and reported as an error lets the person in, and is spent":
+      let a = withApp()
+      setRelay(url, rmLostAnswer, "UPDATE user_mfa SET recovery")
+      check r.checkSecondFactor(kek, a.user, a.codes[0], t0 + 1) == mcOk
+      check matchedCount() >= 1
+      setRelay(url, rmPass)
+      check c.recoveryLeft(a.user) == 9
+      check c.checkSecondFactor(kek, a.user, a.codes[0], t0 + 2) == mcWrong          # spent once
+      check c.checkSecondFactor(kek, a.user, a.codes[1], t0 + 2) == mcOk
+
+    test "NFR-001 a code of the app that was accepted and reported as an error lets the person in, and a second login with it is refused":
+      let a = withApp()
+      let code = codeAt(a.secret, t0 + 60)
+      setRelay(url, rmLostAnswer, "UPDATE user_mfa SET last_counter")
+      check r.checkSecondFactor(kek, a.user, code, t0 + 60) == mcOk
+      check matchedCount() >= 1
+      setRelay(url, rmPass)
+      check c.checkSecondFactor(kek, a.user, code, t0 + 61) == mcWrong
+
+    test "NFR-001 a recovery code refused for a moment, because the leader had gone, is spent when it is sent again":
+      let a = withApp()
+      setRelay(url, rmRefuse, "UPDATE user_mfa SET recovery", times = 1)
+      check r.checkSecondFactor(kek, a.user, a.codes[0], t0 + 1) == mcOk
+      check matchedCount() == 1 and c.recoveryLeft(a.user) == 9
+
+    test "NFR-001 the first confirmation of the app whose answer was lost: the person is given the codes that were written":
+      let u = person()
+      let e = c.enrollTotp(kek, u, "CiNim", t0)
+      setRelay(url, rmLostAnswer, "UPDATE user_mfa SET enabled")
+      let cf = r.confirmTotp(kek, u, codeAt(e.secret, t0), t0)
+      check matchedCount() >= 1
+      check cf.ok and cf.recovery.len == 10 and c.totpEnabled(u) and c.recoveryLeft(u) == 10
+      setRelay(url, rmPass)
+      check c.checkSecondFactor(kek, u, cf.recovery[3], t0 + 1) == mcOk            # the codes shown are the codes kept
+      check not c.confirmTotp(kek, u, codeAt(e.secret, t0 + 30), t0 + 30).ok         # a second confirmation is told it is on, and makes no other codes
+      check c.recoveryLeft(u) == 9
+
+    test "NFR-001 the first key whose answer was lost: the codes are shown, and they are the ones kept":
+      let u = person()
+      var au = newAuthenticator('q')                         # a credential id of its own: the ids are the shard's, and the other suites use 'k' and 'A' to 'J'
+      let b = c.beginKey(cfg, u, t0)
+      check b.ok
+      let answer = au.create(cfg.rpId, origin, b.options["challenge"].getStr)
+      setRelay(url, rmLostAnswer, "INSERT INTO user_mfa")
+      let f = r.finishKey(cfg, u, "phone", answer, t0)
+      check matchedCount() >= 1
+      check f.ok and f.recovery.len == 10 and c.keyCount(u) == 1 and c.recoveryLeft(u) == 10
+      setRelay(url, rmPass)
+      check c.checkSecondFactor(kek, u, f.recovery[0], t0 + 1, cfg = cfg) == mcOk
+
+    test "NFR-001 a second key whose answer was lost keeps the codes the person has, and makes none":
+      let u = person()
+      var au = newAuthenticator('r')
+      let b1 = c.beginKey(cfg, u, t0)
+      let first = c.finishKey(cfg, u, "one", au.create(cfg.rpId, origin, b1.options["challenge"].getStr), t0)
+      check first.ok and first.recovery.len == 10
+      var au2 = newAuthenticator('s')
+      let b2 = c.beginKey(cfg, u, t0)
+      setRelay(url, rmLostAnswer, "INSERT INTO user_mfa")
+      let second = r.finishKey(cfg, u, "two", au2.create(cfg.rpId, origin, b2.options["challenge"].getStr), t0)
+      check matchedCount() >= 1
+      check second.ok and second.recovery.len == 0 and c.keyCount(u) == 2 and c.recoveryLeft(u) == 10
+      setRelay(url, rmPass)
+      check c.checkSecondFactor(kek, u, first.recovery[0], t0 + 1, cfg = cfg) == mcOk          # the first codes still work

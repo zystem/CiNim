@@ -246,16 +246,23 @@ proc fire*(co: Core; t: TriggerRow; extra: seq[(string, string)]; now: int64; by
   ## Starts the trigger's run (or says why not). `extra` are launch parameters of this call; they replace the trigger's own of the same name. `commit` (a webhook's, D-63) is the commit of a trigger
   ## that reads its script from a repository; without one the trigger's `ref` is run. `asRef` is the ref the run is on when the commit is given by its hash (a poll found it at the ref).
   var c = newRq(co.rqliteUrl)
+  # a manual start of a schedule does not move its clock
+  let clock = if byClock or t.kind != "schedule": now else: t.lastFiredAt
+  # the firing of a schedule by the clock is claimed by the move of its clock from the value that was read (a second look finds nothing to do); where the firing comes to no run the move is made
+  # on its own and may be made again (it sets the same value), where it comes to a run it is a part of the transaction that makes the run (`ScheduleClaim`, docs/database.md, 6.6)
+  let byTheClock = byClock and t.kind == "schedule"
+  proc moveClock() =
+    if byTheClock: discard c.execute(%*[["UPDATE triggers SET last_fired_at = ? WHERE id = ?", clock * 1000, t.id]])
   let org = c.query(%*[["SELECT state FROM organizations WHERE id = ?", t.tenantId]])["results"][0]{"values"}
   if org == nil or org.len == 0 or org[0][0].getStr != "active":
+    moveClock()
     return Fired(reason: "organization_disabled")
   if not t.enabled and byClock: return Fired(reason: "disabled")
   if t.script.len == 0 and t.repository.len == 0:
     # D-68: the repository is the project's, read at every firing; a project that has lost its repository (or a trigger of the time before projects) has nothing to read
     discard c.execute(%*[["UPDATE triggers SET last_result = ? WHERE id = ?", "not started: the project " & t.groupPath & " has no repository", t.id]])
+    moveClock()
     return Fired(reason: "project_has_no_repository", status: 409, detail: "the project " & t.groupPath & " has no repository")
-  # a manual start of a schedule does not move its clock
-  let clock = if byClock or t.kind != "schedule": now else: t.lastFiredAt
   if t.concurrency == "abort_newest" and c.stillRunning(t.id):
     discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock * 1000, "aborted the new firing: the previous run has not ended", t.id]])
     return Fired(reason: "still_running")
@@ -289,29 +296,36 @@ proc fire*(co: Core; t: TriggerRow; extra: seq[(string, string)]; now: int64; by
   if c.queueIsFull(profile):
     discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_result = ? WHERE id = ?", clock * 1000, "not started: the organisation has " & $maxUnfinishedRuns & " runs that have not ended", t.id]])
     return Fired(reason: "queue_full")
-  let id = co.createRun(script, t.tenantId, profile, pairs, t.id, t.groupId, source, actor = (if actor.len > 0: actor else: "trigger:" & t.id))
   let outcome = if aborted.len == 0: "started" else: "started; aborted the earlier run" & (if aborted.len > 1: "s " else: " ") & aborted.join(", ")
+  if byTheClock:
+    let id = co.createRun(script, t.tenantId, profile, pairs, t.id, t.groupId, source, actor = (if actor.len > 0: actor else: "trigger:" & t.id),
+                          claim = ScheduleClaim(triggerId: t.id, fromMs: t.lastFiredAt * 1000, toMs: clock * 1000, lastResult: outcome))
+    if id.len == 0: return Fired(reason: "claimed_by_another")
+    return Fired(started: true, runId: id)
+  let id = co.createRun(script, t.tenantId, profile, pairs, t.id, t.groupId, source, actor = (if actor.len > 0: actor else: "trigger:" & t.id))
   discard c.execute(%*[["UPDATE triggers SET last_fired_at = ?, last_run_id = ?, last_result = ? WHERE id = ?", clock * 1000, id, outcome, t.id]])
   Fired(started: true, runId: id)
 
 proc fireSchedules*(co: Core; now: int64): int =
   ## One look at the clock: every enabled schedule that came due since its last firing starts one run. The claim of the firing is the compare-and-swap
-  ## of `last_fired_at` from the value read to the minute that fired, so that a second core (or a second look) finds nothing to do.
+  ## of `last_fired_at` from the value read to the minute that fired, made in the transaction that creates the run (`fire`, `ScheduleClaim`), so that a second core (or a second look) finds nothing to do
+  ## and a claim is never left without its run.
   var c = newRq(co.rqliteUrl)
   for t in c.selectTriggers("WHERE t.kind = 'schedule' AND t.enabled = 1", @[]):
     let p = parseCron(t.schedule)
     if not p.ok: continue
     let due = p.cron.latestDue(t.lastFiredAt, now)
     if due == 0: continue
-    let claim = c.execute(%*[["UPDATE triggers SET last_fired_at = ? WHERE id = ? AND last_fired_at = ?", due * 1000, t.id, t.lastFiredAt * 1000]])
-    if claim["results"][0]{"rows_affected"}.getInt == 0: continue
-    var again = t
-    again.lastFiredAt = due
     beat(bTriggers)                              # a firing that reads its script from a repository can take a minute
-    let f = co.fire(again, @[], due, byClock = true)
-    if f.started:
-      inc result
-      echo "core: trigger ", t.name, " (", t.slug, ") started run ", f.runId
+    # the claim of the minute is made by `fire`, in the transaction that makes the run; this loop is one thread, and a second core would find the clock moved. An error that may have been
+    # applied is not settled here: the next look reads the clock, which has moved if the firing was claimed (and then the run is there) and has not if it was not
+    try:
+      let f = co.fire(t, @[], due, byClock = true)
+      if f.started:
+        inc result
+        echo "core: trigger ", t.name, " (", t.slug, ") started run ", f.runId
+    except RqError, RqTransportError:
+      stderr.writeLine "core: trigger " & t.name & " (" & t.slug & "): " & getCurrentExceptionMsg() & (if getCurrentException().ambiguous: " (it may have been applied; the next look finds out)" else: "")
 
 type
   ResolvedRef* = preflight.ResolvedRef
