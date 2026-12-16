@@ -7,7 +7,7 @@
 import std/[json, strutils, httpclient, uri, base64, sysrand, os]
 import crunchy
 import ../common/rqlite
-import secretvault, ldapauth, apiauth, loginmem
+import secretvault, ldapauth, apiauth, loginmem, oidcclaims
 
 const
   pendingSeconds = 600'i64
@@ -34,11 +34,6 @@ proc randomText(n: int): string =
     result.add "0123456789abcdef"[int(b and 15)]
 
 func b64url(s: string): string = encode(s, safe = true).strip(leading = false, chars = {'='})
-
-func b64urlDecode(s: string): string =
-  var t = s.replace('-', '+').replace('_', '/')
-  while t.len mod 4 != 0: t.add '='
-  try: decode(t) except CatchableError: ""
 
 proc challengeOf*(verifier: string): string =
   var d = ""
@@ -151,10 +146,7 @@ proc discover(issuer: string): tuple[ok: bool, authz, token, userinfo, error: st
     defer: client.close()
     let r = client.get(issuer & "/.well-known/openid-configuration")
     if r.code.int != 200: return (false, "", "", "", "the provider answered " & $r.code.int & " to its discovery")
-    let j = parseJson(r.body)
-    if j{"issuer"}.getStr.strip(leading = false, chars = {'/'}) != issuer: return (false, "", "", "", "the issuer in the discovery is not " & issuer)
-    result = (true, j{"authorization_endpoint"}.getStr, j{"token_endpoint"}.getStr, j{"userinfo_endpoint"}.getStr, "")
-    if result.authz.len == 0 or result.token.len == 0: reset(result); return (false, "", "", "", "the discovery names no authorization or token endpoint")
+    result = readDiscovery(r.body, issuer)
   except CatchableError as e:
     result = (false, "", "", "", "the provider could not be asked: " & e.msg)
 
@@ -170,13 +162,6 @@ proc beginLogin*(c: var RqClient; p: OidcProvider; now: int64): tuple[ok: bool, 
   let sep = if '?' in d.authz: "&" else: "?"
   (true, d.authz & sep & "response_type=code&client_id=" & encodeUrl(p.clientId, usePlus = false) & "&redirect_uri=" & encodeUrl(p.redirectUri, usePlus = false) & "&scope=" & encodeUrl(p.scopes, usePlus = false) &
         "&state=" & state & "&nonce=" & nonce & "&code_challenge=" & challengeOf(verifier) & "&code_challenge_method=S256", "")
-
-func claimStrings(j: JsonNode; name: string): seq[string] =
-  let v = j{name}
-  if v.isNil: return
-  if v.kind == JString: result.add v.getStr
-  elif v.kind == JArray:
-    for x in v: (if x.kind == JString: result.add x.getStr)
 
 proc syncBindings(c: var RqClient; user, providerId, slug: string; roles: seq[string]) =
   let scope = "org:" & slug
@@ -219,15 +204,12 @@ proc finishLogin*(c: var RqClient; kek: KekProvider; vaultReady: bool; state, co
     if r.code.int != 200: return OidcLogin(outcome: olRefused, detail: "the provider refused the code (" & $r.code.int & ")")
     let tj = parseJson(r.body)
     accessToken = tj{"access_token"}.getStr
-    let parts = tj{"id_token"}.getStr.split('.')
-    if parts.len != 3: return OidcLogin(outcome: olRefused, detail: "the provider gave no ID token")
-    idClaims = parseJson(b64urlDecode(parts[1]))
-    if idClaims.kind != JObject: return OidcLogin(outcome: olRefused, detail: "the ID token is not readable")
+    let tok = readIdToken(tj{"id_token"}.getStr)
+    if tok.error.len > 0: return OidcLogin(outcome: olRefused, detail: tok.error)
+    idClaims = tok.claims
     # the ID token came over TLS from the token endpoint itself (OIDC Core 3.1.3.7): its claims are checked, its signature is not needed
-    if idClaims{"iss"}.getStr.strip(leading = false, chars = {'/'}) != p.issuer: return OidcLogin(outcome: olRefused, detail: "the ID token is from another issuer")
-    if p.clientId notin claimStrings(idClaims, "aud"): return OidcLogin(outcome: olRefused, detail: "the ID token is for another client")
-    if idClaims{"exp"}.getBiggestInt <= now: return OidcLogin(outcome: olRefused, detail: "the ID token has expired")
-    if idClaims{"nonce"}.getStr != pend.nonce: return OidcLogin(outcome: olRefused, detail: "the nonce is not the one of this login")
+    let wrong = checkIdClaims(idClaims, p.issuer, p.clientId, pend.nonce, now)
+    if wrong.len > 0: return OidcLogin(outcome: olRefused, detail: wrong)
     # a claim that the ID token does not carry may be in the user info
     if (idClaims{p.userClaim}.isNil or idClaims{p.groupsClaim}.isNil) and d.userinfo.len > 0 and accessToken.len > 0:
       client.headers = newHttpHeaders({"Authorization": "Bearer " & accessToken, "User-Agent": "cinim-core"})

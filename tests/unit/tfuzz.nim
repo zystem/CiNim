@@ -4,7 +4,8 @@
 ##   * the directory's answers (BER in src/common/ldapclient.nim) and the filters and URLs an administrator types;
 ##   * the CBOR, the authenticator data and the signature of a security key (src/core/webauthn.nim), which a browser, that is the person at the other end, sends;
 ##   * the frames of the push channel (src/common/stream.nim) and the pipe of a run process (src/common/runpipe.nim);
-##   * the Protobuf of a peer (the report of a controller, the hello of a conductor), through the library that the core uses.
+##   * the Protobuf of a peer (the report of a controller, the hello of a conductor, the log, the status and the report of a shim, an artifact request, the calls of a conductor), through the library that the core uses;
+##   * the webhook of a git host and its signature (src/core/vcsevent.nim) and the ID token and the discovery document of an OpenID Connect provider (src/core/oidcclaims.nim).
 ## CINIM_FUZZ_ITERATIONS (default 20 000 inputs for each parser) and CINIM_FUZZ_SEED are in tests/support/fuzz.nim; under AddressSanitizer a memory error is a failure too.
 ## A find is kept as a file in tests/fuzz/regressions/<target>/ (the input that the fuzzer printed or libFuzzer saved): it is run first, every time.
 import std/[unittest, os, strutils, sequtils, posix]
