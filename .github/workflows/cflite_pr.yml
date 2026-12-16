@@ -1,0 +1,38 @@
+name: ClusterFuzzLite (pull request)
+
+# A short fuzzing run on every pull request (ClusterFuzzLite, "code-change" mode): the fuzz targets of tests/fuzz/targets.nim are built with AddressSanitizer by .clusterfuzzlite/ and run for a few
+# minutes, on the code that the pull request changes. A find fails the run and is shown in code scanning. It runs on every pull request and is never skipped to save time.
+# The long run (hours) is cflite_batch.yml. This is what the Scorecard check "Fuzzing" looks for (a .clusterfuzzlite/Dockerfile) and, more to the point, what finds the faults.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cflite-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Build the fuzz targets
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: c++
+          sanitizer: address
+      - name: Run the fuzz targets
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 600
+          mode: code-change
+          sanitizer: address
+          output-sarif: true

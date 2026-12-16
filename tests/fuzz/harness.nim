@@ -1,4 +1,4 @@
-## libFuzzer (clang, coverage-guided, AddressSanitizer) over the parsers of tests/fuzz/targets.nim: `FUZZ_TARGET=<name> build/fuzz/harness corpus-dir`. tools/test/fuzz.sh builds and runs it.
+## libFuzzer (clang, coverage-guided, AddressSanitizer) over the parsers of tests/fuzz/targets.nim: `FUZZ_TARGET=<name> build/fuzz/harness corpus-dir`, or, with no FUZZ_TARGET, the program named for the target (ClusterFuzzLite: .clusterfuzzlite/build.py copies it to <target>). tools/test/fuzz.sh builds and runs it.
 ## `call` handles the exceptions that its parser promises; anything else that escapes (a Defect, an exception that is not promised) is a find: it is told and the process aborts, so that
 ## libFuzzer saves the input that did it. A sanitizer report or a timeout is a find too. The input goes to tests/fuzz/regressions/<target>/ and tests/unit/tfuzz.nim runs it from then on.
 import std/[os, strutils]
@@ -11,7 +11,11 @@ var chosen: FuzzTarget
 
 proc LLVMFuzzerInitialize(argc: ptr cint; argv: pointer): cint {.exportc: "LLVMFuzzerInitialize", cdecl.} =
   NimMain()                                   # --noMain: libFuzzer has the main, the runtime of Nim is started here
-  let name = getEnv("FUZZ_TARGET")
+  # the target is FUZZ_TARGET; ClusterFuzzLite runs one binary for each target and gives no environment, so without it the name of the binary is the name of the target
+  var name = getEnv("FUZZ_TARGET")
+  if name.len == 0:
+    let av = cast[ptr ptr UncheckedArray[cstring]](argv)
+    name = extractFilename($av[][0])
   var names: seq[string]
   for t in allTargets():
     names.add t.name

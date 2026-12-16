@@ -393,7 +393,7 @@ suite "CLAUDE.md rules: the repository keeps them":
         let l = line.strip(chars = {' ', '\t'}).replace("ARG ", "")
         if l.startsWith("NGHTTP2_SHA256="):
           sums.add l["NGHTTP2_SHA256=".len .. ^1]
-    check sums.len == 4                                    # Dockerfile.deps, Dockerfile.test, tools/soak/Dockerfile, tools/shim/build_static.sh
+    check sums.len == 5                                    # Dockerfile.deps, Dockerfile.test, tools/soak/Dockerfile, tools/shim/build_static.sh, .clusterfuzzlite/Dockerfile
     check sums.deduplicate.len == 1 and sums[0].len == 64 and sums[0].allIt(it in HexDigits and it notin {'A' .. 'F'})
   test "cinim.lock holds every package that cinim.nimble asks for, in a version that satisfies the ask (tools/deps/lock.sh makes it again)":
     let lock = parseJson(readFile(root() / "cinim.lock"))["packages"]
