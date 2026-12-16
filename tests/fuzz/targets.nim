@@ -8,7 +8,8 @@ import shim/cachepack
 import protobuf_serialization
 import protobuf_serialization/files/type_generator
 import common/[ldapclient, stream, runpipe]
-import core/webauthn
+import core/[webauthn, vcsevent, oidcclaims]
+import crunchy
 import ../../build/nimproto/protos
 import ../support/fakeauthn
 
@@ -272,3 +273,133 @@ proc allTargets*(): seq[FuzzTarget] =
   result.add FuzzTarget(name: "pb_conductor_hello", seeds: hellos, call: proc (s: string): bool =
     try: discard Protobuf.decode(bytesOf(s), ConductorHello); true
     except CatchableError: false)
+
+  # ---- what a git host says (src/core/vcsevent.nim): a webhook anybody can send, until its signature is checked; the signature and the token of the host
+  const hookSecret = "whsec-1"
+  const hookBody = "{\"action\":\"created\"}"
+  proc hexLower(b: openArray[byte]): string =
+    for x in b: result.add "0123456789abcdef"[int(x shr 4)] & "0123456789abcdef"[int(x and 15)]
+  let githubSigned = "sha256=" & hexLower(hmacSha256(hookSecret, hookBody))
+  result.add FuzzTarget(name: "vcs_github_signature", seeds: @[githubSigned], call: proc (s: string): bool =
+    doAssert not verifyGithub("", hookBody, s)                         # a project with no secret accepts nothing
+    let ok = verifyGithub(hookSecret, hookBody, s)
+    if ok: doAssert s.len == githubSigned.len and s.toLowerAscii == githubSigned       # only the right MAC of this body (the case of the hex does not matter)
+    ok)
+  result.add FuzzTarget(name: "vcs_gitlab_token", seeds: @[hookSecret], call: proc (s: string): bool =
+    doAssert not verifyGitlab("", s)
+    let ok = verifyGitlab(hookSecret, s)
+    if ok: doAssert s == hookSecret
+    ok)
+  let githubEvents = @[
+    """{"action":"created","issue":{"number":7,"pull_request":{"url":"https://x"}},"comment":{"body":"/approve\nthanks","user":{"login":"ann"}},"repository":{"full_name":"org/repo"}}""",
+    """{"action":"submitted","review":{"state":"approved","body":"ok","user":{"login":"bob"}},"pull_request":{"head":{"sha":"abc123"}},"repository":{"full_name":"org/repo"}}""",
+    """{"action":"submitted","review":{"state":"CHANGES_REQUESTED","body":"no","user":{"login":"bob"}},"pull_request":{"head":{"sha":"abc123"}}}""",
+    """{"action":"created","issue":{"number":8},"comment":{"body":"/reject","user":{"login":"eve"}}}"""]
+  result.add FuzzTarget(name: "vcs_github_event", seeds: githubEvents, call: proc (s: string): bool =
+    let j = try: parseJson(s) except JsonParsingError: return false
+    for ev in ["issue_comment", "pull_request_review", "ping", ""]:
+      let e = parseGithub(ev, j)
+      if e.relevant:
+        doAssert ev in ["issue_comment", "pull_request_review"]        # nothing else is an answer to an approval
+        doAssert e.command in ["approve", "reject"] and e.login.len > 0
+        if ev == "issue_comment": doAssert e.command == commandOf(e.comment)     # a comment says it by its first word, and by nothing else
+      else:
+        doAssert e.command.len == 0 or e.login.len == 0
+    true)
+  let gitlabEvents = @[
+    """{"object_attributes":{"noteable_type":"MergeRequest","note":"/reject no"},"merge_request":{"last_commit":{"id":"abc"}},"user":{"username":"ann"},"project":{"path_with_namespace":"g/p"}}""",
+    """{"object_attributes":{"action":"approved","last_commit":{"id":"abc"}},"user":{"username":"bob"},"project":{"path_with_namespace":"g/p"}}""",
+    """{"object_attributes":{"action":"unapproved"},"user":{"username":"bob"}}"""]
+  result.add FuzzTarget(name: "vcs_gitlab_event", seeds: gitlabEvents, call: proc (s: string): bool =
+    let j = try: parseJson(s) except JsonParsingError: return false
+    for ev in ["Note Hook", "Merge Request Hook", "Push Hook", ""]:
+      let e = parseGitlab(ev, j)
+      if e.relevant:
+        doAssert ev in ["Note Hook", "Merge Request Hook"]
+        doAssert e.command in ["approve", "reject"] and e.login.len > 0
+        if ev == "Note Hook": doAssert e.command == commandOf(e.comment)
+      else:
+        doAssert e.command.len == 0 or e.login.len == 0
+    true)
+
+  # ---- the login by an OpenID Connect provider (src/core/oidcclaims.nim): the ID token and the discovery document come from the provider that an administrator named, but what they hold is
+  # only checked by these functions (the signature is not: OIDC Core 3.1.3.7)
+  const idp = "https://idp.example.org"
+  const idClient = "cinim"
+  const idNonce = "n-1"
+  const idNow = 1_700_000_000'i64
+  proc jwt(claims: string): string = b64url("""{"alg":"RS256","typ":"JWT"}""") & "." & b64url(claims) & "." & b64url("signature")
+  let tokens = @[
+    jwt("""{"iss":"https://idp.example.org/","aud":["cinim","other"],"exp":1700003600,"nonce":"n-1","sub":"u1","preferred_username":"Ann","groups":["devs"]}"""),
+    jwt("""{"iss":"https://idp.example.org","aud":"cinim","exp":1700000001,"nonce":"n-1","sub":"u2"}""")]
+  result.add FuzzTarget(name: "oidc_id_token", seeds: tokens, call: proc (s: string): bool =
+    let t = try: readIdToken(s) except JsonParsingError: return false
+    if t.error.len > 0: return false
+    doAssert t.claims.kind == JObject
+    if checkIdClaims(t.claims, idp, idClient, idNonce, idNow).len > 0: return false
+    # accepted: every claim that the checks stand for is there, of the kind it must be (a number is no string, a string is no number)
+    let c = t.claims
+    doAssert c{"iss"}.kind == JString and c{"iss"}.getStr.strip(leading = false, chars = {'/'}) == idp
+    doAssert c{"nonce"}.kind == JString and c{"nonce"}.getStr == idNonce
+    doAssert c{"exp"}.kind == JInt and c{"exp"}.getBiggestInt > idNow
+    let aud = c{"aud"}
+    doAssert (aud.kind == JString and aud.getStr == idClient) or (aud.kind == JArray and aud.elems.anyIt(it.kind == JString and it.getStr == idClient))
+    true)
+  let discoveries = @[
+    """{"issuer":"https://idp.example.org","authorization_endpoint":"https://idp.example.org/auth","token_endpoint":"https://idp.example.org/token","userinfo_endpoint":"https://idp.example.org/me"}""",
+    """{"issuer":"https://idp.example.org/","authorization_endpoint":"https://idp.example.org/auth","token_endpoint":"https://idp.example.org/token"}"""]
+  result.add FuzzTarget(name: "oidc_discovery", seeds: discoveries, call: proc (s: string): bool =
+    let d = try: readDiscovery(s, idp) except JsonParsingError: return false
+    if not d.ok:
+      doAssert d.error.len > 0 and d.authz.len == 0 and d.token.len == 0
+      return false
+    doAssert d.authz.len > 0 and d.token.len > 0 and d.error.len == 0
+    true)
+
+  # ---- the other messages that a peer sends (a shim, a conductor, a controller, the core): what is read is written again to the same bytes (the encoding is canonical), and what the encoder wrote is
+  # read again; a decoder that takes bytes that its own encoder then turns into bytes it does not take is a fault
+  template pbRoundTrip(T: typedesc; nm: string; list: seq[T]) =
+    result.add FuzzTarget(name: nm, seeds: list.mapIt(strOf(Protobuf.encode(it))), call: proc (s: string): bool =
+      let x = try: Protobuf.decode(bytesOf(s), T) except CatchableError: return false
+      let once = Protobuf.encode(x)
+      let y = Protobuf.decode(once, T)
+      doAssert Protobuf.encode(y) == once
+      true)
+  let stepRef = StepRef(run_id: "r1", seq: 2, attempt: 1)
+  pbRoundTrip(LogBatch, "pb_log_batch", @[
+    LogBatch(step: stepRef, job_token: "tok", chunks: @[LogChunk(seq: 1, data: @[byte 104, 105, 10], crc32c: 7, encoding: "gzip", first_ln: 1, lines: 1), LogChunk(seq: 2, data: newSeq[byte](300))]),
+    LogBatch()])
+  pbRoundTrip(StatusReport, "pb_status_report", @[
+    StatusReport(step: stepRef, status: ShimStatus(state_json: "{\"phase\":\"running\"}", spool_bytes: 99, hold_seconds_left: 3, metrics: @[ShimMetric(name: "m", value: 1.5)])),
+    StatusReport()])
+  pbRoundTrip(StepReport, "pb_step_report", @[
+    StepReport(step: stepRef, job_token: "tok", exit_code: -1, reason: "failed", outputs_digest: @[byte 1, 2, 3], state_json: "{}", request: "r"),
+    StepReport()])
+  pbRoundTrip(ArtifactRequest, "pb_artifact_request", @[
+    ArtifactRequest(step: stepRef, job_token: "tok", op: "put_begin", path: "dist/app.tar", size: 123456, sha256: "ab", upload_id: "u1", names: @["a", "b"], cache: true),
+    ArtifactRequest()])
+  pbRoundTrip(HostCall, "pb_host_call", @[
+    HostCall(run_id: "r1", lease_token: "lt", seq: 4, kind: "job_sh", payload: @[byte 123, 125], step_no: 1_048_577, key: "k"),
+    HostCall()])
+  pbRoundTrip(ExecutorRequest, "pb_executor_request", @[
+    ExecutorRequest(body: ExecutorRequestBody(kind: ExecutorRequestBodyKind.call, call: HostCall(run_id: "r1", seq: 1, kind: "step_start"))),
+    ExecutorRequest(body: ExecutorRequestBody(kind: ExecutorRequestBodyKind.finish, finish: FinishRun(run_id: "r1", message: "done", code: "ok", lease_token: "lt"))),
+    ExecutorRequest()])
+  pbRoundTrip(ExecutorResponse, "pb_executor_response", @[
+    ExecutorResponse(body: ExecutorResponseBody(kind: ExecutorResponseBodyKind.result, result: HostResult(seq: 3, result: @[byte 1], suspended: true))),
+    ExecutorResponse()])
+  pbRoundTrip(PollResponse, "pb_poll_response", @[
+    PollResponse(poll_after_ms: 500, issued_credential: "cred", unauthorized: false, refusal: "no", release_storage: @["v1", "v2"]),
+    PollResponse()])
+  pbRoundTrip(LeaseGranted, "pb_lease_granted", @[
+    LeaseGranted(lease_token: "lt", ttl_seconds: 30, more: true, script: "return 1", api_version: 2, run_id: "r1"),
+    LeaseGranted()])
+  pbRoundTrip(CheckScript, "pb_check_script", @[
+    CheckScript(check_id: "c1", script: "x", api_version: 1, repository: "https://git.example.org/a.git", commit: "abc", path: ".ci/pipeline.lua", resolve_only: true),
+    CheckScript()])
+  pbRoundTrip(CheckResult, "pb_check_result", @[
+    CheckResult(check_id: "c1", code: "ok", message: "fine", certain: true, steps: 3, params: "{}", script: "x", resolved_commit: "abc", default_branch: "main"),
+    CheckResult()])
+  pbRoundTrip(FinishRun, "pb_finish_run", @[
+    FinishRun(run_id: "r1", message: "m", code: "c", lease_token: "lt"),
+    FinishRun()])
