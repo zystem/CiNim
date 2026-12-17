@@ -1,6 +1,6 @@
 ## `noDelay` of src/common/httpnodelay.nim: a POST on a connection that is kept does not wait 40 ms for the acknowledgement of its head.
 ## The stand-in answers only when it has the whole body, as rqlite does, and listens on a port that the kernel chose.
-import std/[unittest, net, nativesockets, strutils, times, algorithm, httpclient]
+import std/[unittest, net, nativesockets, strutils, times, algorithm, httpclient, posix]
 import ../../src/common/httpnodelay
 
 var
@@ -44,6 +44,9 @@ suite "TCP_NODELAY of a kept connection of std/httpclient":
     createThread(server, serve)
 
   teardown:
+    # `close` alone does not wake a thread that is blocked in `accept` on Linux: when the server had already gone back to `accept` (it does as soon as the client closes, which a busy machine
+    # makes the usual order), `joinThread` waited for ever (8 of 72 runs in parallel; the pipeline's Pod killed it after 900 s). `shutdown` makes `accept` fail, and the loop ends.
+    discard shutdown(listener.getFd(), SHUT_RDWR)
     listener.close()
     joinThread(server)
 
