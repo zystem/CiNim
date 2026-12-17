@@ -4,7 +4,7 @@
 ## clients, which read their files at every connection (common/corechannel.nim), take up the new client pair when they connect again. A set that cannot be used (a half-written file, a key that is not
 ## the certificate's) is told once and not taken: the old one goes on. The master secret is not in these files and is not reloaded.
 import std/[os, atomics, strutils, times]
-import checksums/sha2
+import ../common/sha256
 import grpcserve
 
 type CertWatch* = object
@@ -18,7 +18,7 @@ proc certFingerprint*(certs: string): string =
   for name in ["ca.pem", "core.pem", "core.key", "client.pem", "client.key"]:
     try: all.add readFile(certs / "tls" / name) & "\0"
     except IOError: return ""
-  for c in secureHash(Sha_256, all): result.add toHex(ord(c), 2).toLowerAscii
+  sha256Hex(all)
 
 proc reloadSecondsFromEnv*(): float =
   try: parseFloat(getEnv("CINIM_CERT_RELOAD_SECONDS", "60")) except ValueError: 60.0

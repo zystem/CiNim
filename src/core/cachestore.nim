@@ -5,8 +5,7 @@
 ## so a run sees the caches of its own group only. Not built: the separation of trusted and untrusted refs (there are no refs yet), and the settings per organisation
 ## (the quota and the retention are the shard's: CINIM_CACHE_QUOTA, CINIM_CACHE_RETENTION).
 import std/[json, strutils, os, algorithm]
-import checksums/sha2
-import ../common/[rqlite, cachedecl]
+import ../common/[rqlite, cachedecl, sha256]
 export cachedecl
 import ../common/storagebackend
 import groups, objectstore
@@ -18,9 +17,7 @@ const
 
 func objectKeyOf*(tenant, scope, key: string): string =
   ## the object's name: the key is hashed, so that nothing a script wrote becomes part of a name in the store
-  var h = ""
-  for c in secureHash(Sha_256, key): h.add toHex(ord(c), 2).toLowerAscii
-  tenant & "/cache/" & (if scope.len > 0: scope else: "_") & "/" & h
+  tenant & "/cache/" & (if scope.len > 0: scope else: "_") & "/" & sha256Hex(key)
 
 func likeEscape(s: string): string = s.multiReplace(("\\", "\\\\"), ("%", "\\%"), ("_", "\\_"))
 

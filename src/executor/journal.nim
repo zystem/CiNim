@@ -1,7 +1,7 @@
 ## Append-only run journal with a SHA-256 hash chain (PIP-003, tests: hash-chain).
 
 import std/[base64, strutils, os]
-import checksums/sha2
+import ../common/sha256
 
 proc fsync(fd: cint): cint {.importc, header: "<unistd.h>".}
 
@@ -14,10 +14,6 @@ type
 
   Journal* = object
     entries*: seq[Entry]
-
-proc sha256hex(data: string): string =
-  let d = secureHash(Sha_256, data)
-  for c in d: result.add toHex(ord(c), 2).toLowerAscii
 
 proc entryHash*(prev: string; e: Entry): string =
   # Length-prefixed fields: no ambiguity between adjacent values.

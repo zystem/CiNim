@@ -3,8 +3,7 @@
 ## Every call carries `Authorization: Bearer v1.<expires>.<mac>` (common/storagetoken.nim: shard, method, path and query) and `X-Cinim-Shard`, and is good for two minutes.
 ## An error that may pass (the module is away, 503, a timeout) is `retry`; one that will not (401, 404, 409, 4xx) is final.
 import std/[httpclient, json, strutils, times, locks, uri]
-import checksums/sha2
-import ../common/[storagebackend, storagetoken]
+import ../common/[storagebackend, storagetoken, sha256]
 
 const
   callTimeoutMs = 120_000
@@ -63,8 +62,7 @@ func encodeKey(p: string): string =
       result.add "0123456789ABCDEF"[ord(c) shr 4]
       result.add "0123456789ABCDEF"[ord(c) and 15]
 
-func shaHex(s: string): string =
-  for c in secureHash(Sha_256, s): result.add toHex(ord(c), 2).toLowerAscii
+func shaHex(s: string): string = sha256Hex(s)
 
 type Answer = object
   code: int                           ## 0: there was no answer

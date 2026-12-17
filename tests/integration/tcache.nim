@@ -2,7 +2,7 @@
 ## immutability of a key, what a step may find and save, the room (least recently used go first), the sweep, and the requests of the channel (cache_find, put_*, get_block).
 ## Needs CINIM_RQLITE_URL.
 import std/[unittest, json, os, tables, strutils, times, sequtils]
-import checksums/sha2
+import common/sha256
 import common/rqlite
 import common/storagebackend
 import core/[schema, cachestore, objectstore, artifactingest, groups, storageclient]
@@ -51,8 +51,7 @@ method deleteObject(b: MemStore; key: string): Outcome =
   b.objects.del key
   done()
 
-func shaOf(s: string): string =
-  for c in secureHash(Sha_256, s): result.add toHex(ord(c), 2).toLowerAscii
+func shaOf(s: string): string = sha256Hex(s)
 
 let url = getEnv("CINIM_RQLITE_URL")
 
