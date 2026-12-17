@@ -2,7 +2,7 @@
 ## starts the upload and hands the shim a grant and the path; the shim reports the digest of every part over this channel at put_end, and the core completes the upload only when the module
 ## has received parts with those digests; a read is offered with a grant as well, and there is no other way (no op carries bytes through the core). Against a real rqlite and a store that is a double in memory. Needs CINIM_RQLITE_URL.
 import std/[unittest, json, os, times, tables, strutils, sequtils]
-import checksums/sha2
+import common/sha256
 import common/[rqlite, ctrlauth, storagebackend, storagetoken]
 import core/[schema, scheduler, loggate, logcircuit, objectstore, artifactingest, storageclient]
 
@@ -31,8 +31,7 @@ method deleteObject(b: Mem; key: string): Outcome =
   b.objects.del key
   done()
 
-func shaOf(s: string): string =
-  for c in secureHash(Sha_256, s): result.add toHex(ord(c), 2).toLowerAscii
+func shaOf(s: string): string = sha256Hex(s)
 
 suite "D-61 the artifacts of a step, sent straight to the storage module":
   if url.len == 0:

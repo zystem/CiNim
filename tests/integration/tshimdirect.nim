@@ -3,7 +3,7 @@
 ## reported over the channel are those the service made; there is no other way: a service that cannot be reached fails the upload, and a shard without the port for shims refuses it; a part changed on its way
 ## is refused. Needs CINIM_RQLITE_URL and BLOBGATE_BIN (the test image has both; elsewhere the test is skipped).
 import std/[unittest, json, os, osproc, strutils, strtabs, times, net, httpclient, tables, sequtils, atomics]
-import checksums/sha2
+import common/sha256
 import common/[rqlite, ctrlauth]
 import core/[schema, loggate, logcircuit, objectstore, storageclient]
 from core/scheduler import Core, createRun, stopServers, unenrolledControllers
@@ -37,8 +37,7 @@ proc stop(p: Process) =
   discard p.waitForExit(5000)
   p.close()
 
-func shaOf(s: string): string =
-  for c in secureHash(Sha_256, s): result.add toHex(ord(c), 2).toLowerAscii
+func shaOf(s: string): string = sha256Hex(s)
 
 proc admin(meth: HttpMethod; path: string; body = ""): int =
   let client = newHttpClient(timeout = 60000, headers = newHttpHeaders({"Authorization": "Bearer " & adminTok}))

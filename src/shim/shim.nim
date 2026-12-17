@@ -18,9 +18,8 @@
 ## (tools/shim/build_static.sh).
 
 import std/[os, json, strutils, strtabs, posix, times, atomics, options]
-import checksums/sha2
 import dotenv, shimlog, secretmask, appmetrics, resmetrics, appscrape, artifacts, varsheader, cachepack
-import ../common/[stepenv, cachedecl]
+import ../common/[stepenv, cachedecl, sha256]
 when defined(shimLogging):
   import logclient   ## also brings in StepRef (the types of build/nimproto/protos.nim) for the calls below
 else:
@@ -55,9 +54,6 @@ const
   exitArtifactsUnavailable = 75  ## the artifacts the step asked for could not be fetched: the command was not started
   exitLogsUndelivered = 72     ## D-27: the command ran, but its log did not reach vlagent within log_hold_timeout
   maxTerminationBytes = 4096
-
-proc sha256hex(data: string): string =
-  for c in secureHash(Sha_256, data): result.add toHex(ord(c), 2).toLowerAscii
 
 proc writeTermination(path: string; msg: JsonNode) =
   var text = $msg

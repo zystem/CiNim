@@ -204,6 +204,14 @@ proc bareTlsContexts*(path, text: string): seq[Finding] =
     if raw.code.contains("newContext("):
       result.add (path, n + 1, "newContext: nothing frees a SslContext; make it with newTlsContext of src/common/tlsctx.nim")
 
+proc nimSha256InSrc*(path, text: string): seq[Finding] =
+  ## an import of `checksums/sha2` in src/: the hash is `sha256Hex` and `Sha256` of src/common/sha256.nim (BearSSL: 470 times faster under ThreadSanitizer, the same digest)
+  if not (path.startsWith("src/") and path.endsWith(".nim")): return
+  for n, raw in toSeq(text.splitLines):
+    let line = raw.code.strip
+    if (line.startsWith("import ") or line.startsWith("from ")) and line.contains("checksums/sha2"):
+      result.add (path, n + 1, "checksums/sha2: hash with src/common/sha256.nim (BearSSL), which a ThreadSanitizer run does not slow down 470 times")
+
 proc otherTestFramework*(path, text: string): seq[Finding] =
   ## an import of unittest2 in a test
   if not (path.startsWith("tests/") and path.endsWith(".nim")): return
@@ -219,6 +227,10 @@ suite "CLAUDE.md rules: each rule sees a violation":
     check bareTlsContexts("src/core/x.nim", "let c = newTlsContext(caFile = f)\n# newContext( in a comment\n").len == 0
     check bareTlsContexts("src/common/tlsctx.nim", "TlsContext(context: newContext())\n").len == 0
     check bareTlsContexts("tests/unit/tx.nim", "let c = newContext()\n").len == 0
+  test "an import of checksums/sha2 in src/ is seen, in src/common/sha256.nim's own text, a comment and a test it is not":
+    check nimSha256InSrc("src/core/x.nim", "import checksums/sha2\n").len == 1
+    check nimSha256InSrc("src/core/x.nim", "import std/[os, strutils]\nimport ../common/sha256\n# import checksums/sha2\n").len == 0
+    check nimSha256InSrc("tests/unit/tx.nim", "import checksums/sha2\n").len == 0
   test "a strong read in src/ is seen, the other levels, a comment and a test are not":
     check strongReads("src/core/x.nim", "let r = c.query(stmts, level = \"strong\")\n").len == 1
     check strongReads("src/core/x.nim", "c.post(\"/db/query?level=strong\", s)\n").len == 1
@@ -339,6 +351,8 @@ suite "CLAUDE.md rules: the repository keeps them":
     check scan(declaredName, files) == newSeq[string]()
   test "every TLS context is made by src/common/tlsctx.nim, which destroys it":
     check scan(bareTlsContexts, files) == newSeq[string]()
+  test "src/ hashes with src/common/sha256.nim, not with checksums/sha2":
+    check scan(nimSha256InSrc, files) == newSeq[string]()
   test "no read of rqlite is strong":
     check scan(strongReads, files) == newSeq[string]()
   test "no SQL in src/ holds a function of the clock or of chance":

@@ -6,7 +6,7 @@
 ## core orders it, reads the files out through `exec` (`cicd-shim --read-artifact`, below in shim.nim) and hands them to the core's ArtifactIngest with the
 ## step's own credential, then removes the manifest (`--ack-artifacts`).
 import std/[os, strutils, algorithm, json]
-import checksums/sha2
+import ../common/sha256
 
 const
   blockSize = 64 * 1024
@@ -80,7 +80,7 @@ proc collectFiles*(root: string; patterns: seq[string]; skipDir = ".run"): Colle
   if result.files.len > maxFiles: result.error = "more than " & $maxFiles & " files match"
 
 proc fileSha256*(path: string): string =
-  var st = initSha_256()
+  var st = newSha256Hasher()
   var f = open(path, fmRead)
   defer: f.close()
   var buf = newString(blockSize)
@@ -88,11 +88,11 @@ proc fileSha256*(path: string): string =
     let n = f.readBuffer(addr buf[0], blockSize)
     if n <= 0: break
     st.update(buf.toOpenArray(0, n - 1))
-  for c in st.digest(): result.add toHex(ord(c), 2).toLowerAscii
+  st.hexDigest
 
 proc blockSha256*(data: string): string =
   ## the digest of one block (a part of an upload), as the shim reports it to the core
-  for c in secureHash(Sha_256, data): result.add toHex(ord(c), 2).toLowerAscii
+  sha256Hex(data)
 
 proc readBlock*(path: string; offset, length: int64): string =
   ## `length` bytes of the file from `offset` (fewer at its end)

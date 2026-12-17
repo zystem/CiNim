@@ -2,12 +2,11 @@
 ## the shim in that mode reads the manifest and the log spool the step's shim left on the volume and sends them to the core. The controller against a fake cluster, the shim as
 ## a real process against a core nobody listens on (what is checked is what it does before and when the core does not answer; the bytes through a real core are checked live).
 import std/[unittest, os, osproc, json, strutils, tables, sequtils]
-import checksums/sha2
+import common/sha256
 import ../support/testcerts
 import jobcontroller/[backend, drain, logic]
 
-func sha(data: string): string =
-  for c in secureHash(Sha_256, data): result.add toHex(ord(c), 2).toLowerAscii
+func sha(data: string): string = sha256Hex(data)
 
 type World = ref object
   pods: Table[string, JsonNode]

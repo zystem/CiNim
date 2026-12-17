@@ -4,7 +4,7 @@
 ## for the first step; the values are read from the shim's own environment, so the header tells what the command is really given. The text goes through the log pipeline, so
 ## masking applies to it as to any line.
 import std/[strutils, algorithm]
-import checksums/sha2
+import ../common/sha256
 
 const
   variablesEnv* = "CICD_VARIABLES"
@@ -14,7 +14,7 @@ func digestOf*(lines: seq[string]): string =
   ## 12 hex digits of the SHA-256 of the lines, sorted, joined by a newline
   var sorted = lines
   sorted.sort()
-  for c in secureHash(Sha_256, sorted.join("\n")): result.add toHex(ord(c), 2).toLowerAscii
+  result = sha256Hex(sorted.join("\n"))
   result.setLen 12
 
 proc buildHeader*(names: string; value: proc (name: string): string; secrets: seq[string]): string =
