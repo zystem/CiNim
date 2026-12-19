@@ -33,6 +33,7 @@ type
     http: HttpClient
     base: string
     retryBudgetMs: int
+    epoch: int64                       ## the writer epoch this client writes under (docs/database.md, 6.7); 0: the one of the process (`setProcessEpoch`), and none if that is 0 too
 
   RqError* = object of CatchableError
     outcome*: RqOutcome
@@ -40,8 +41,39 @@ type
   RqTransportError* = object of CatchableError
     outcome*: RqOutcome
 
+  RqFencedError* = object of RqError
+    ## the write was refused whole because another core holds the epoch now: this core is not the writer any more and has to stop (docs/database.md, 6.7)
+
+const fenceMessage* = "fenced: another core holds the epoch"
+  ## the words of the trigger `epoch_fence_check` of `core/schemav2.nim`; the client tells a refusal of the fence from every other error by them
+
 var
   statCalls, statRetries, statNotApplied, statUnknown, statRefused, statGaveUp: Atomic[int]
+  processEpochV: Atomic[int64]
+  fencedHook {.global.}: proc (epoch: int64) {.nimcall, gcsafe.}
+
+proc setProcessEpoch*(epoch: int64) =
+  ## the epoch every client of this process writes under, unless it has one of its own (`setEpoch`); 0 puts the fence off. The core sets it once at its start, after it took the epoch
+  processEpochV.store(epoch)
+
+proc processEpoch*(): int64 = processEpochV.load
+
+proc setFencedHook*(hook: proc (epoch: int64) {.nimcall, gcsafe.}) =
+  ## called, with the epoch that was refused, when a write is refused by the fence and before `RqFencedError` is raised: the core's hook ends the process (it is not the writer, 6.7). nil: none
+  {.cast(gcsafe).}:
+    fencedHook = hook
+
+proc setEpoch*(c: var RqClient; epoch: int64) = c.epoch = epoch
+proc epoch*(c: RqClient): int64 = c.epoch
+
+func isFenceError*(msg: string): bool = fenceMessage in msg
+
+proc withFence*(stmts: JsonNode; epoch: int64): JsonNode =
+  ## the batch with the fence in front of it: an insert that the trigger of `epoch_fence` refuses (and the whole transaction with it) unless `epoch` is the one the database holds now, and that
+  ## leaves no row. The statements are copied as they are, so the caller's batch is not changed
+  result = newJArray()
+  result.add %*["INSERT INTO epoch_fence (epoch) VALUES (?)", epoch]
+  for s in stmts: result.add s
 
 proc rqStats*(): tuple[calls, retries, notApplied, unknown, refused, gaveUp: int] =
   ## since the start of the process, for all the clients: the calls made, the calls sent again, how the failed ones ended (by `RqOutcome`), and the calls that were given up with the budget spent
@@ -160,11 +192,30 @@ proc post(c: var RqClient; path: string; body: JsonNode; isRead: bool; retry: bo
     sleep(pause)
     pause = min(pause * 2, 1000)
 
+proc executeBare*(c: var RqClient; stmts: JsonNode; transaction = false; retry = true): JsonNode =
+  ## a write with no fence, whatever the epoch of the client or of the process: for the one write that makes the epoch (`takeEpoch` of core/coreepoch.nim)
+  c.post("/db/execute" & (if transaction: "?transaction" else: ""), stmts, isRead = false, retry = retry)
+
 proc execute*(c: var RqClient; stmts: JsonNode; transaction = false; retry = true): JsonNode =
   ## Write path: always linearizable through Raft. `stmts` is an array of
   ## strings or [sql, param, ...] arrays. `transaction` makes the batch atomic.
   ## A failure with `outcome` roNotApplied is sent again by the client itself; any other is raised at once (see the head of this file).
-  c.post("/db/execute" & (if transaction: "?transaction" else: ""), stmts, isRead = false, retry = retry)
+  ## Under an epoch (the client's own, or the process's) the batch goes with the fence in front of it, **as one transaction whatever `transaction` says** (a fence that is refused must take the other
+  ## statements with it; a batch that fails half way was never meant to stay half done: the call raises), and the answer has the results of the caller's statements only. Refused by the fence:
+  ## the hook of `setFencedHook` is called, then `RqFencedError` is raised (docs/database.md, 6.7).
+  let epoch = if c.epoch != 0: c.epoch else: processEpochV.load
+  if epoch == 0: return c.executeBare(stmts, transaction, retry)
+  try:
+    result = c.post("/db/execute?transaction", withFence(stmts, epoch), isRead = false, retry = retry)
+  except RqError as e:
+    if not isFenceError(e.msg): raise
+    {.cast(gcsafe).}:
+      if fencedHook != nil: fencedHook(epoch)
+    let f = newException(RqFencedError, e.msg)
+    f.outcome = roRefused
+    raise f
+  if result.hasKey("results") and result["results"].kind == JArray and result["results"].len > 0:
+    result["results"].elems.delete(0)                  # the answer to the fence
 
 proc query*(c: var RqClient; stmts: JsonNode; level = rlLinearizable; retry = true): JsonNode =
   ## Read path. The default is `linearizable`, what a decision needs; a read that is only shown says `rlWeak`. `retry = false` for a probe, which says what is now and does not wait.

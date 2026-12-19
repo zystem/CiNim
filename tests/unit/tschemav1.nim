@@ -2,17 +2,18 @@
 ## is needed here, `tests/integration/tschemav1.nim` runs it through rqlite). A table that breaks a rule, or has no row in the table of section 5.10, fails here.
 import std/[unittest, strutils, sets, tables, os, json]
 import db_connector/db_sqlite
-import core/[schema, schemav1]
+import core/[schema, schemav1, schemav2]
 
 const
   # the tables of the shard itself: no `tenant_id` (docs/database.md, principle 7). `organizations` has the id of the tenant as its key; a user, a role and the key of the vault belong to the
   # shard; a bundle is kept once for each content, whoever's script it is; the audit chain is one for the shard
-  shardTables = ["organizations", "users", "roles", "role_permissions", "vault_meta", "audit_sinks", "user_mfa", "webauthn_credentials", "bundles", "audit_anchors", "restore_drills"]
+  shardTables = ["organizations", "users", "roles", "role_permissions", "vault_meta", "audit_sinks", "user_mfa", "webauthn_credentials", "bundles", "audit_anchors", "restore_drills", "core_epoch", "epoch_fence"]
   timeNames = ["at", "since", "not_before", "approval_deadline"]    ## besides the names that end in `_at` or `_until`
 
 proc fresh(): DbConn =
   result = open(":memory:", "", "", "")
   for st in v1.statements: result.exec(sql(st))
+  for st in v2.statements: result.exec(sql(st))          # the steps that follow schema v1 (core/schemav2.nim): the rules of the schema hold for them too
 
 proc tables(db: DbConn): seq[string] =
   for r in db.getAllRows(sql"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"): result.add r[0]
