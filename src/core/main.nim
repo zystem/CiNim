@@ -6,7 +6,7 @@
 import std/[times, os, strutils, posix, atomics, uri]
 import common/[rqlite, ctrlauth]
 import health
-import ldapauth, apiauth, archive, restoredrill, artifactsweep, cachestore, objectstore, schema, scheduler, triggers, artifactingest, api, logcollector, logcircuit, loggate, routerclient, orgrules, streamhub, vaultsetup, secretvault, kekprovider, certwatch
+import coreepoch, ldapauth, apiauth, archive, restoredrill, artifactsweep, cachestore, objectstore, schema, scheduler, triggers, artifactingest, api, logcollector, logcircuit, loggate, routerclient, orgrules, streamhub, vaultsetup, secretvault, kekprovider, certwatch
 
 if paramCount() >= 1 and paramStr(1) == "admin-password-reset":
   # `kubectl -n <ns> exec deploy/cinim-core -- /core admin-password-reset`: a new password and a new token for the user `admin` (IAM-001, D-50), written as the line
@@ -119,6 +119,15 @@ const
   artifactSweepSeconds = 600.0       ## how often the artifacts are looked at (DAT-006)
   historySweepSeconds = 300.0        ## how often finished runs are exported and the terms of keeping are applied (docs/database.md, 5.5)
 
+proc exitImmediately(code: cint) {.importc: "_exit", header: "<unistd.h>", noreturn.}
+  ## `quit` runs the exit handlers of Nim while the other threads still work, and they crash; `_exit` does not (as in `vaultsetup.nim`)
+
+proc onFenced(epoch: int64) {.nimcall, gcsafe.} =
+  ## another core holds the writer epoch (docs/database.md, 6.7): this one is not the writer and ends at once; Kubernetes starts a core again, which takes the epoch over
+  stderr.writeLine "core: FATAL: another core holds the writer epoch (this core's was " & $epoch & "): exiting"
+  flushFile(stderr)
+  exitImmediately(1)
+
 proc runWatchdog(a: tuple[rqliteUrl, profileId, certs: string, startedAt: int64]) {.thread.} =
   ## every few seconds: steps whose Pod never came up or whose shim went quiet (liveness_timeout, D-29)
   defer: GC_fullCollect()
@@ -132,6 +141,8 @@ proc runWatchdog(a: tuple[rqliteUrl, profileId, certs: string, startedAt: int64]
     while not stopServers.load:
       beat(bWatchdog)
       try:
+        let held = processEpoch()
+        if held != 0 and not c.epochIsCurrent(held): onFenced(held)      # a core that writes seldom still finds out that it was replaced (docs/database.md, 6.7)
         discard certs.checkCerts(a.certs, certEvery)          # the files of the keys changed: the channels start again with them (core/certwatch.nim)
         probeAndAge(c, a.startedAt)
         watchdogPass(c, a.profileId, a.startedAt)
@@ -184,6 +195,13 @@ proc main() =
   try:
     migrate(c)
     profileId = seedDefaultProfile(c, namespace)
+    # the writer epoch (docs/database.md, 6.7): this core takes it over from any core that is still running, and every write of the process goes under it from now on; the core that was
+    # replaced finds its writes refused and ends. A safeguard for two cores that overlap (a rolling update), not an election: Kubernetes keeps one core and kills one that fails its probe
+    let holder = getEnv("HOSTNAME", "core")
+    let epoch = c.takeEpoch(holder)
+    setProcessEpoch(epoch)
+    setFencedHook(onFenced)
+    echo "core: writer epoch ", epoch, " (", holder, ")"
   except CatchableError as e:
     # in a cluster this happens while rqlite is still starting: say what failed, exit, and let Kubernetes start the core again
     stderr.writeLine "core: cannot use the database at " & rqliteUrl & " (CINIM_RQLITE_URL): " & e.msg
