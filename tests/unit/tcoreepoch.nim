@@ -17,7 +17,7 @@ suite "NFR-001 the writer epoch: migration 2 (docs/database.md, 6.7)":
   test "NFR-001 the step is number 2, it follows schema v1, and the core runs both":
     check v2.version == 2
     check migrationsV1.len == 1
-    check migrations.len == 2 and migrations[0].version == 1 and migrations[1].version == 2
+    check migrations.len >= 2 and migrations[0].version == 1 and migrations[1].version == 2      # later steps follow (core/schemav3.nim)
 
   test "NFR-010 the step's checksum does not change after it was released: a change is a new step (docs/database.md, section 7)":
     check v2.checksum == "f6c3eeb8ed252602b30989d3629f6dba2d53bf393deb75ab7796414f9abfd3f3"
