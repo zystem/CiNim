@@ -18,7 +18,7 @@ suite "NFR-001 the journal as a compare-and-swap: migration 3 (docs/database.md,
 
   test "NFR-001 the step is number 3, it follows the writer epoch, and the core runs all three":
     check v3.version == 3
-    check migrations.len == 3 and migrations[2].version == 3
+    check migrations.len >= 3 and migrations[2].version == 3          # later steps follow (core/schemav4.nim)
 
   test "NFR-010 the step's checksum does not change after it was released: a change is a new step (docs/database.md, section 7)":
     check v3.checksum == "284a17dd4257e643b7626110952bdc2016fb5ae5cec260beec39a5afebb6a0c2"

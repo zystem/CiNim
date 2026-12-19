@@ -96,14 +96,22 @@ proc livePosition(c: var RqClient; runId: string): tuple[live: bool, seq: int, t
   let v = c.query(%*[["SELECT journal_seq, journal_tip FROM run_live WHERE run_id = ?", runId]])["results"][0]{"values"}
   if v == nil or v.len == 0: (false, 0, "") else: (true, v[0][0].getInt, v[0][1].getStr)
 
-proc appendRow*(c: var RqClient; runId, key, kind, payload, outcome: string; alongside: JsonNode = nil): bool =
+proc appendRow*(c: var RqClient; runId, key, kind, payload, outcome: string; alongside: JsonNode = nil; revive = false): bool =
   ## Add the record of the call `key`, chained to the newest one, and keep the run's tip, in one transaction with `alongside` (statements the caller wants to succeed or fail with it). Its
   ## place (`seq`) is the next one: the order in which records are appended, which is the order of completion. false, and nothing done, when the call has a record already (the same call
   ## twice, the unique key of the call refuses the batch) or the run is not live. Raises what the database raises: an answer that is lost leaves the copy of the position dropped, and the call
   ## made again finds its record by the key.
+  ## `revive` is for the one call that reopens a run that has ended (`retryRun`): a run that has ended has no row in `run_live` (docs/database.md, 5.3), so the batch makes it first, in the same
+  ## transaction, at the position the journal itself says and with the lease counter the run kept; it is made only for a run that has ended, and the guard then sees it like any other. A run that is
+  ## not over is refused by the guard, and nothing is kept.
   withLock journalLock:
     for attempt in 0 .. 1:
-      var held = heldPosition(runId)
+      var held = (found: false, seq: 0, tip: "")
+      if revive:
+        let last = c.query(%*[["SELECT seq, hash FROM run_journal WHERE run_id = ? AND seq >= 0 ORDER BY seq DESC LIMIT 1", runId]])["results"][0]{"values"}
+        held = (true, (if last != nil and last.len > 0: last[0][0].getInt + 1 else: 0), (if last != nil and last.len > 0: last[0][1].getStr else: ""))
+      else:
+        held = heldPosition(runId)
       if not held.found:
         let p = c.livePosition(runId)
         if not p.live: return false
@@ -111,6 +119,9 @@ proc appendRow*(c: var RqClient; runId, key, kind, payload, outcome: string; alo
       let row = Row(seq: held.seq, key: key, kind: kind, payload: payload, result: outcome)
       let h = chainHash(held.tip, row)
       var stmts = newJArray()
+      if revive:
+        stmts.add %*["INSERT OR IGNORE INTO run_live (run_id, tenant_id, profile_id, lease_attempt, journal_seq, journal_tip) SELECT id, tenant_id, profile_id, lease_attempt, ?, ? FROM runs WHERE id = ? AND state IN ('OK', 'FAILED', 'ABORTED', 'SKIPPED', 'TIMED_OUT', 'INFRASTRUCTURE_ERROR')",
+          held.seq, held.tip, runId]
       stmts.add %*["INSERT INTO journal_guard (run_id, seq, tip) VALUES (?, ?, ?)", runId, held.seq, held.tip]
       if alongside != nil:
         for s in alongside: stmts.add s

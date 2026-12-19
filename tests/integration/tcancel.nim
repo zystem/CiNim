@@ -37,7 +37,8 @@ suite "RUN-006 cancelling a run":
       discard c.execute(%*[["UPDATE run_live SET lease_until = ? WHERE run_id = ?", (getTime().toUnix() + 60) * 1000, r]])
       let done = c.abortRun(r, getTime().toUnix())
       check done.outcome == coAborted and done.state == "ABORTED"
-      check runState(r) == "ABORTED" and leaseUntil(r) == 0
+      check runState(r) == "ABORTED"
+      check c.query(%*[["SELECT count(*) FROM run_live WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 0          # the lease goes with the live row of a run that has ended (docs/database.md, 5.3)
       check stepState(r, 0) == "OK"
       for i in 1 .. 3: check stepState(r, i) == "ABORTED"
     test "another run is not touched":

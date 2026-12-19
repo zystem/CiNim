@@ -169,10 +169,7 @@ proc build(c: var RqClient; runId: string; now: int64): Built =
   let jobs = tableRows(c, "jobs", runId, "key, attempt")
   let steps = tableRows(c, "steps", runId, "ordinal")
   let attempts = tableRows(c, "step_attempts", runId, "ordinal, attempt")
-  var tip = run["journal_tip"].getStr
-  if tip.len == 0:
-    let lv = c.query(%*[["SELECT journal_tip FROM run_live WHERE run_id = ?", runId]])["results"][0]{"values"}
-    if lv != nil and lv.len > 0: tip = lv[0][0].getStr
+  let tip = run["journal_tip"].getStr          # written by the trigger that ended the run (core/schemav4.nim)
   var rows: seq[Row]
   for j in journal:
     if j["seq"].getInt >= 0: rows.add rowOf(j)
@@ -248,8 +245,7 @@ proc deleteRows*(c: var RqClient; runId: string): int =
       let n = r["results"][0]{"rows_affected"}.getInt
       result += n
       if n < deleteBatch: break
-  # the row of the live state and the approvals stay while the run does; the live row of an ended run is of no use
-  result += c.execute(%*[["DELETE FROM run_live WHERE run_id = ?" & guard, runId, runId]])["results"][0]{"rows_affected"}.getInt
+  # the approvals stay while the run does; a run that has ended has no live row (docs/database.md, 5.3)
 
 proc exportRun*(c: var RqClient; ss: StoreSet; runId: string; now: int64; stores: var Table[string, string]): ExportOutcome =
   ## one run: written, checked, published. `stores` remembers the store of each organisation for the pass.
@@ -306,7 +302,7 @@ proc exportPass*(c: var RqClient; ss: StoreSet; st: ArchiveState; now: int64; sh
         break
   # the rows of archived runs: those archived just now, and those a break left behind
   let left = c.query(%*[["SELECT r.id FROM runs r WHERE r.archived_at >= ? AND (EXISTS (SELECT 1 FROM steps s WHERE s.run_id = r.id) OR EXISTS (SELECT 1 FROM run_journal j WHERE j.run_id = r.id) " &
-    "OR EXISTS (SELECT 1 FROM step_attempts a WHERE a.run_id = r.id) OR EXISTS (SELECT 1 FROM jobs b WHERE b.run_id = r.id) OR EXISTS (SELECT 1 FROM run_live l WHERE l.run_id = r.id) " &
+    "OR EXISTS (SELECT 1 FROM step_attempts a WHERE a.run_id = r.id) OR EXISTS (SELECT 1 FROM jobs b WHERE b.run_id = r.id) " &
     "OR EXISTS (SELECT 1 FROM step_drains d WHERE d.run_id = r.id)) LIMIT ?", (now - finishWindowDays * 86400) * 1000, limit]])["results"][0]{"values"}
   if left != nil:
     for v in left: result.rowsDeleted += c.deleteRows(v[0].getStr)
@@ -327,7 +323,7 @@ proc deleteRun(c: var RqClient; ss: StoreSet; runId: string; archivedAt: int64; 
     discard deletedArchivesTotal.fetchAdd(1)
   if not dropHeldLogs(c, ss, runId): return false
   discard c.execute(%*[["DELETE FROM run_journal WHERE run_id = ?", runId], ["DELETE FROM step_attempts WHERE run_id = ?", runId], ["DELETE FROM steps WHERE run_id = ?", runId],
-    ["DELETE FROM jobs WHERE run_id = ?", runId], ["DELETE FROM step_drains WHERE run_id = ?", runId], ["DELETE FROM run_live WHERE run_id = ?", runId],
+    ["DELETE FROM jobs WHERE run_id = ?", runId], ["DELETE FROM step_drains WHERE run_id = ?", runId],
     ["DELETE FROM run_approvals WHERE run_id = ?", runId], ["DELETE FROM held_logs WHERE run_id = ?", runId], ["DELETE FROM lock_waiters WHERE run_id = ?", runId],
     ["DELETE FROM runs WHERE id = ?", runId]], transaction = true)
   discard deletedRunsTotal.fetchAdd(1)

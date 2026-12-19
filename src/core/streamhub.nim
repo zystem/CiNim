@@ -312,7 +312,8 @@ proc failureReply(code, detail: string): ExecutorResponse =
 proc runOwnedBy(h: var Hub; c: Cond; runId: string): string =
   ## "" if the run is of the conductor's organisation and leased to this conductor; else the failure code to answer with. A conductor cannot name
   ## the run of another organisation (SEC-007, docs/conductors.md section 7).
-  let r = h.c.query(%*[["SELECT profile_id, lease_owner FROM run_live WHERE run_id = ?", runId]])["results"][0]{"values"}
+  # a run that has ended has no live row (docs/database.md, 5.3): its organisation is the one of `runs`, and nobody holds its lease any more
+  let r = h.c.query(%*[["SELECT r.profile_id, COALESCE(l.lease_owner, '') FROM runs r LEFT JOIN run_live l ON l.run_id = r.id WHERE r.id = ?", runId]])["results"][0]{"values"}
   if r == nil or r.len == 0 or r[0][0].getStr != c.profileId: return "forbidden"
   if r[0][1].getStr != c.id: return "lease_lost"
   ""
