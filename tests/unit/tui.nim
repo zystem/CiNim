@@ -687,6 +687,67 @@ suite "docs/inheritance.md the settings of a group or a project, D-115 the deplo
     check post("/ui/orgs/acme/deploy-profiles/save", @[("name", "t")], origin = "https://evil.example").status == 403
     check sent.len == 0
 
+suite "docs/database.md 12.4 M8 the terms of keeping runs":
+  setup: reset()
+  let adminMe = %*{"administrator": false, "permissions": {"shard": [], "organizations": {"acme": ["retention.read", "retention.write"]}, "groups": {}}}
+  let readerMe = %*{"administrator": false, "permissions": {"shard": [], "organizations": {"acme": ["retention.read"]}, "groups": {}}}
+  proc get(path: string): UiResponse = handle(cfg, fakeCore(), req("GET", path, cookie = session))
+  proc post(path: string; pairs: seq[(string, string)]; origin = ""): UiResponse = handle(cfg, fakeCore(), req("POST", path, cookie = session, pairs = pairs, origin = origin))
+  proc seed(me: JsonNode) =
+    routes["/api/v1/me"] = me
+    routes["/api/v1/organizations/acme/retention"] = %*{"organization": "acme", "shard": {"archive_after_days": 7, "run_retention_days": 90},
+      "own": {"archive_after_days": 0, "run_retention_days": 30}, "effective": {"archive_after_days": 7, "run_retention_days": 30}}
+  test "the page shows the term of the shard, the own one (0 is not set) and the one in force, for each of the two terms":
+    seed(readerMe)
+    let r = get("/ui/orgs/acme/retention")
+    check r.status == 200 and "id=\"term-archive_after_days\"" in r.body and "id=\"term-run_retention_days\"" in r.body
+    check "<td>7 days</td><td>not set (the shard" in r.body and "<td>90 days</td><td>30 days</td><td>30 days</td>" in r.body
+  test "a shard that keeps the rows for ever is said so, and a one-day term is singular":
+    seed(readerMe)
+    routes["/api/v1/organizations/acme/retention"] = %*{"organization": "acme", "shard": {"archive_after_days": 1, "run_retention_days": 0},
+      "own": {"archive_after_days": 0, "run_retention_days": 0}, "effective": {"archive_after_days": 1, "run_retention_days": 0}}
+    let r = get("/ui/orgs/acme/retention")
+    check "kept for ever" in r.body and "1 day<" in r.body
+  test "a reader has no form and is told which right it needs; a writer has the form, and the fields start with the own values":
+    seed(readerMe)
+    let ro = get("/ui/orgs/acme/retention")
+    check "action=\"/ui/orgs/acme/retention/save\"" notin ro.body and "retention.write" in ro.body
+    seed(adminMe)
+    let w = get("/ui/orgs/acme/retention")
+    check "action=\"/ui/orgs/acme/retention/save\"" in w.body and "name=\"run_retention_days\"" in w.body and "value=\"30\"" in w.body and "value=\"0\"" in w.body
+  test "the terms typed are sent to the core as numbers, a field left empty is left out, and the answer goes back to the page":
+    seed(adminMe)
+    let r = post("/ui/orgs/acme/retention/save", @[("archive_after_days", " 3 "), ("run_retention_days", "30")])
+    check r.status == 303 and r.header("Location") == "/ui/orgs/acme/retention"
+    check sent == @["PUT /api/v1/organizations/acme/retention {\"archive_after_days\":3,\"run_retention_days\":30}"]
+    reset(); seed(adminMe)
+    discard post("/ui/orgs/acme/retention/save", @[("archive_after_days", ""), ("run_retention_days", "0")])
+    check sent == @["PUT /api/v1/organizations/acme/retention {\"run_retention_days\":0}"]
+  test "a refusal that wants a confirmation shows the core's words and a form that sends the same terms again with confirm; nothing is deleted before that":
+    seed(adminMe)
+    sendAnswer = ApiResult(status: asRefused, code: 409, problem: "confirmation_required", message: "these terms would delete 12 more runs <b>x</b>; this cannot be undone")
+    let r = post("/ui/orgs/acme/retention/save", @[("archive_after_days", "3"), ("run_retention_days", "10")])
+    check r.status == 409 and "would delete 12 more runs" in r.body and "<b>x</b>" notin r.body
+    check "name=\"confirm\" value=\"1\"" in r.body and "name=\"archive_after_days\" value=\"3\"" in r.body and "name=\"run_retention_days\" value=\"10\"" in r.body
+    check sent == @["PUT /api/v1/organizations/acme/retention {\"archive_after_days\":3,\"run_retention_days\":10}"]    # asked once, without confirm
+    reset(); seed(adminMe)
+    discard post("/ui/orgs/acme/retention/save", @[("archive_after_days", "3"), ("run_retention_days", "10"), ("confirm", "1")])
+    check sent == @["PUT /api/v1/organizations/acme/retention {\"archive_after_days\":3,\"run_retention_days\":10,\"confirm\":true}"]
+  test "another refusal of the core (a term above the shard's) is shown as it is, with no confirm form":
+    seed(adminMe)
+    sendAnswer = ApiResult(status: asRefused, code: 400, problem: "invalid_term", message: "run_retention_days is at most 90, the value of the shard")
+    let r = post("/ui/orgs/acme/retention/save", @[("run_retention_days", "120")])
+    check r.status == 409 and "at most 90" in r.body and "name=\"confirm\"" notin r.body
+  test "bad input is refused before the core is asked, a form from another site too, and a missing right is explained":
+    seed(adminMe)
+    for pairs in [@[("archive_after_days", "x")], @[("run_retention_days", "-1")], @[("run_retention_days", "1.5")], @[("run_retention_days", "36501")], @[("archive_after_days", "")], @[("run_retention_days", "123456")]]:
+      check post("/ui/orgs/acme/retention/save", pairs).status == 400
+    check post("/ui/orgs/acme/retention/save", @[("run_retention_days", "5")], origin = "https://evil.example").status == 403
+    check post("/ui/orgs/acme/retention/other", @[("run_retention_days", "5")]).status == 404
+    check sent.len == 0
+    sendAnswer = ApiResult(status: asForbidden, code: 403, message: "no")
+    check post("/ui/orgs/acme/retention/save", @[("run_retention_days", "5")]).status == 403
+
 suite "D-87 the organisation in the login form":
   setup: reset()
   proc withDirectories() =
