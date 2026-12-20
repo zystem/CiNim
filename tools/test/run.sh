@@ -2,6 +2,7 @@
 # Runs the unit and integration test files in parallel: tools/test/run.sh [-j N] [-u|-i] [file.nim ...]
 #   -j N   workers (default 8); every worker has its own scratch rqlite cluster (2 nodes, RAM-backed), so the suites do not meet in one database
 #   -u|-i  only the unit tests (and the protocol contract tests, tests/contract) / only the integration tests (default: both)
+#   --list print the files that would run, one on a line, and stop (nothing is built or started): `nimble testint` and the pipeline are asked what they select by this (tests/unit/ttestentry.nim)
 # The integration tests need a scratch rqlite each: a cluster of two nodes behind an address that hands each connection to the next ready node (below, at CINIM_TEST_RQLITE_NODES). With Docker the
 # nodes are containers (cinim-rqlite-N-K, the host's network), made new at every run and removed when it ends (an interrupted run too; a test that was running then goes on until it ends by itself: `timeout` gives it a process
 # group of its own). They are LEFT RUNNING when an integration test failed, for a look into the database, or with CINIM_TEST_KEEP_DB=1; the run then says the command that removes them (tests/unit/trunsh.nim).
@@ -27,12 +28,13 @@
 # A file fails on its exit code, on a failed test in its XML, and when the XML is not complete (a test that left the process early ends with 0).
 # The log of a file that failed is build/test-logs/<name>.log (build/test-logs/failed.txt lists them). Exit code: the number of failed files (capped at 100).
 cd "$(dirname "$0")/../.." || exit 2
-jobs=8; unit=1; integ=1; files=()
+jobs=8; unit=1; integ=1; listonly=0; files=()
 while [ $# -gt 0 ]; do
   case $1 in
     -j) jobs=$2; shift 2;;
     -u) integ=0; shift;;
     -i) unit=0; shift;;
+    --list) listonly=1; shift;;
     *) files+=("$1"); shift;;
   esac
 done
@@ -46,6 +48,7 @@ if [ ${#files[@]} -eq 0 ]; then
     files+=("$f")
   done
 fi
+if [ $listonly = 1 ]; then printf '%s\n' "${files[@]}"; exit 0; fi
 mkdir -p build/tests build/test-logs build/test-results
 rm -f build/test-results/*.xml
 : > build/test-logs/passed.txt; : > build/test-logs/failed.txt

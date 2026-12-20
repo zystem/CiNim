@@ -91,6 +91,41 @@ build/fkarchive --runs=3000 --delete=300 --steps=20 --nodes=3 --json=build/fkarc
 
 It was made to measure what the foreign keys of step M7 cost (database.md 12.4); the numbers are in the row of M7 there.
 
+## Journal contention: `tools/bench/journalcontention.nim`
+
+**What it asks** (database.md 12.2, "Journal contention"): the core has one lock for the run journal (`journalLock` in `core/journaldb.nim`), held for the whole call to the database. Does one run that appends a lot slow the short runs next to it? The tool starts a cluster of its own (three nodes, as `trqleader` does) and runs two scenarios one after the other: 4 threads of short runs (`createRun`, then 20 records of 200 B with `appendRow`, then the next run), alone, and with one more thread that appends 2000 B records to one run with no pause.
+
+```
+nim c -d:ssl -p:src --outdir:build tools/bench/journalcontention.nim
+build/journalcontention --seconds=15 --json=build/journalcontention.json
+```
+
+**What was measured** (2026-12-21, this workstation, 15 s a scenario, rqlite 10.9.1 in containers with the data in RAM (`/dev/shm`), so no `fsync` is waited for):
+
+| Tree | Scenario | Appends of the short runs | p50 | p95 | p99 | max | Appends of the long journal |
+|---|---|---|---|---|---|---|---|
+| before step M3 (`27e7739`, the whole journal read for each record) | short runs alone | 438 /s | 2.3 ms | 50 ms | 151 ms | 285 ms | |
+| | with one long journal | **4 /s** | 2.3 ms | **7 738 ms** | 14 955 ms | 14 955 ms | 51 /s |
+| now (step M3, a record costs one call) | short runs alone | 890, 873, 885 /s | 1.1 ms | 25 to 28 ms | 79 to 81 ms | 144 to 170 ms | |
+| | with one long journal | **119, 79, 191 /s** | 1.1 ms | 22 ms | 227 to 2 445 ms | 5 063 to 9 162 ms | 650 to 689 /s |
+
+The lock of the core, read on `/metrics` (`cinim_journal_lock_*`, built at step M9): a caller waited **3.3 ms** for it on average with the short runs alone and **5.1 ms** with the long journal, and it was held 1.1 to 1.3 ms for each record.
+
+**What it says.** Step M3 doubled what the short runs append (438 to about 880 a second) and took the long journal from a stall (the short runs' p95 of 7.7 s) to a delay, but **one long journal still cuts the appends of the short runs by 4.5 to 11 times** and gives some of them a wait of 5 to 9 seconds: the lock is not fair, the long thread takes it again as soon as it lets it go. The median does not move (1.1 ms): most appends are not delayed, a few wait very long. So the p50 of a short run's journal is as good as it was, and the **tail** is what suffers. The lock is held for the call to the database, whose own time (1 ms) is the floor.
+
+**What was built** (the owner said yes, 2026-12-21): **a lock for each run.** The order of the records matters inside one run and nowhere else, so `appendRow` takes one of 1024 locks chosen by the hash of the id of its run (`journalShard`, `withRunLock` in `core/journaldb.nim`), and the table of positions has a small lock of its own that is never held across a call to the database. What the database guards (the compare-and-swap of step M3) does not depend on the lock. First with 64 locks: the p99 fell to 3.5 ms but a run that shared the long journal's lock still waited up to 3 s (the lock is not fair, the long thread takes it again as soon as it lets it go); with 1024 a given run shares it once in a thousand.
+
+| Tree | Scenario | Appends of the short runs | p50 | p95 | p99 | max | Appends of the long journal | Wait for the lock |
+|---|---|---|---|---|---|---|---|---|
+| now, one lock | short runs alone | 873 to 890 /s | 1.1 ms | 25 to 28 ms | 79 to 81 ms | 144 to 170 ms | | 3.3 ms |
+| | with one long journal | 79 to 191 /s | 1.1 ms | 22 ms | 227 to 2 445 ms | 5 063 to 9 162 ms | 650 to 689 /s | 5.1 ms |
+| a lock for each run (1024) | short runs alone | 2 164 to 2 245 /s | 1.6 ms | 2.4 to 2.6 ms | 3.0 to 3.4 ms | 147 to 241 ms | | 0.000 to 0.007 ms |
+| | with one long journal | **1 780, 1 871, 973 /s** | 1.8 to 2.2 ms | 2.7 to 3.3 ms (10 ms once) | 3.3 to 4.2 ms (16 ms once) | 301 to 1 947 ms | 269 to 536 /s | 0.011 to 0.112 ms |
+
+The run with 973 appends a second had the same lock waits and a held time per call of 3.8 ms against 1.9 ms: the database was slower for that minute, not the lock. What is left in the tail (a maximum of 0.3 to 1.9 s with the long journal, 0.15 to 0.24 s alone) is the database itself. The short runs alone write 2.4 times more than with one lock for the core, since four runs no longer queue behind each other. The long journal writes 269 to 536 a second here against 650 to 689 before: it shares the one leader's Raft log with the short runs now, which it did not do while they waited for the lock.
+
+**What it does not say.** One machine, 15 seconds, one run of the "before" tree and three of each of the others (a first run with a lock for each run, with 64 locks and a machine that was slower for that minute, wrote 627 and 517 appends a second and is not in the table); storage in RAM, which is **not representative** (a disk that is waited on, `fsync` of a Raft log, makes each call longer and the wait for the lock longer with it, so the effect is likely larger there, not smaller; not run); one core process (the threads share the lock; two cores would not, and only one writes). A long journal of 650 records a second is more than any real pipeline writes: it is the worst case, and the test of the question, not a forecast of a load.
+
 ## What is decided about the options of section 3.1 of database.md
 
 - **The state of the shim in memory** (4): built at stage 3 (`core/shimmem.nim`); stays.

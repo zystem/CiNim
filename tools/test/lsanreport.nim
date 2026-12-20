@@ -2,12 +2,14 @@
 ## With --xml the result is also written as XML in the JUnit format (tools/test/testresults.nim reads it): a suite for each log, the leaks and the bytes of each class as its properties, and a
 ## failed test case for every leak that fails the run, with its whole report as its text. A program or a test reads that file; what is printed is for a person.
 ##
-## Every leak fails the run but two kinds that are memory of a library kept for one of its threads, which this repository cannot give back (both seen 2026-11-29, in tests that stop a server):
+## Every leak fails the run but three kinds that are memory of a library kept for one of its threads, which this repository cannot give back (the first two seen 2026-11-29, in tests that stop a server; the third 2026-12-21, step M9):
 ##   guildenstern-http-context  what `handleHttpThreadInitialization` of the HTTP library allocates for a worker thread and never frees: the allocation is made by that procedure itself (a
 ##                              `threadInitializerCallback` of ours that it calls is not covered: its allocations are made by our code)
 ##   library-thread-roots       the buffer that ORC keeps for a thread (its candidates for cycles) in a worker thread of the HTTP library or of nimgrpc: a thread of ours gives it back with
 ##                              `defer: GC_fullCollect()` (tests/unit/tleakshapes.nim), a library's thread cannot be made to
-## Both are said, with their bytes, on the line of the file. A server's worker threads live as long as the server, so neither grows in a running process.
+##   std-times-zone             the time zone that `times.utc()` (or `local()`) of the standard library makes the first time a thread asks for it and keeps in a thread variable that nothing frees: 64 bytes for
+##                              each thread that formats a time (the allocation is `newTimezone` called by `utc` or `local`; a `newTimezone` that code of ours calls itself is a leak)
+## All are said, with their bytes, on the line of the file. A thread's own memory of this kind is made once for the thread, so none of them grows in a running process.
 ## The sum of the leaks that were read must be the sum of the sanitizer's own summary lines: a report in a form this program does not know fails, it is not passed over. So does a LeakSanitizer
 ## that could not run ("has encountered a fatal error": no ptrace).
 import std/[strutils, tables, algorithm, os, sequtils, xmltree]
@@ -26,9 +28,10 @@ type
 const
   httpContext* = "guildenstern-http-context"
   threadRoots* = "library-thread-roots"
+  timeZone* = "std-times-zone"
   ofOurs* = "leak"
   unread* = "unread"                                      ## the reports and the summary of the sanitizer do not agree, or it could not run
-  noise* = [httpContext, threadRoots]
+  noise* = [httpContext, threadRoots, timeZone]
   ## frames that are on the way to an allocation and not its cause
   runtimeMarks = ["libsanitizer", "sanitizer_common", "asan_", "lib/system/", "lib/system.nim", "lib/pure/", "lib/std/"]
 
@@ -78,10 +81,19 @@ proc inLibraryWorker(l: Leak): bool =
   l.frames.anyIt((it.fn.startsWith("dispatcher::workerthreadLoop(") and "/guildenstern/dispatcher.nim" in it.path) or
                  (it.fn.startsWith("blocking::workerLoop(") and "/nimgrpc/h2/blocking.nim" in it.path))
 
+proc isZoneCache(l: Leak): bool =
+  ## the allocation is the time zone of a thread: `newTimezone` of `times`, called by `utc` or `local` of `times` (and not by code of ours)
+  for i in 0 ..< l.frames.high:
+    let f = l.frames[i]
+    if f.fn.startsWith("times::newTimezone(") and "lib/pure/times.nim" in f.path:
+      let by = l.frames[i + 1]
+      return (by.fn.startsWith("times::utc") or by.fn.startsWith("times::local")) and "lib/pure/times.nim" in by.path
+
 proc classOf*(l: Leak): string =
   let o = origin(l)
   if o.fn.startsWith("httpserver::handleHttpThreadInitialization(") and "/guildenstern/httpserver.nim" in o.path: return httpContext
   if isCandidateBuffer(l) and inLibraryWorker(l): return threadRoots
+  if l.direct and isZoneCache(l): return timeZone
   ofOurs
 
 proc title(l: Leak): string =

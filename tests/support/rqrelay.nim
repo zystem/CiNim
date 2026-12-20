@@ -37,7 +37,7 @@ proc matchedCount*(): int =
   withLock lock: result = matchedCalls
 
 proc send(base, uri, meth, body: string): tuple[code: HttpCode, text: string] =
-  var h = newHttpClient(timeout = 15000)
+  var h = newHttpClient(timeout = 15000, sslContext = nil)      # http only: the default context (the system's certificates, 3 MiB for each thread, never freed) is not wanted
   defer: h.close()
   let r = h.request(base & uri, httpMethod = (if meth == "POST": HttpPost else: HttpGet), body = body, headers = newHttpHeaders({"Content-Type": "application/json"}))
   (r.code, r.body)

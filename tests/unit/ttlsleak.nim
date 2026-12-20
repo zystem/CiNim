@@ -3,7 +3,7 @@
 ## The three places that make one are asked here many times; what the process keeps must not grow with the number of calls.
 import std/[unittest, os, osproc, net, strutils]
 import ../../src/core/[kubeapi, transitclient]
-import ../../src/common/[ldapclient, tlsctx]
+import ../../src/common/[ldapclient, tlsctx, rqlite]
 from kubeclient import nil
 
 const
@@ -107,6 +107,27 @@ suite "NFR-013 a TLS context does not outlive what it was made for":
       c.close()
     check connected == calls + 50
     checkKept(kept)
+
+proc makeClient(n: int) {.thread.} =
+  defer: GC_fullCollect()               # NFR-013: a thread gives back what ORC keeps for it
+  var c = newRq("http://127.0.0.1:1")     # nothing listens there: no call is made, only the client exists
+  discard c
+
+suite "NFR-013 a client of rqlite over http needs no TLS context (docs/database.md 12.4, step M9: found by AddressSanitizer)":
+  test "NFR-013 a thread that makes a client of rqlite and ends keeps nothing: std/httpclient made a default context with the whole store of certificates (about 3 MiB) for each thread, and nothing freed it":
+    ## `newHttpClient` takes `sslContext = getDefaultSSL()` as a default: one context for each thread that makes a client, with the certificates of the system loaded, even for an address of http.
+    ## A thread that ended left it (LeakSanitizer: 968 certificates in the indirect leaks of trqleader). Thirty threads that end are 90 MiB when it is kept.
+    var t: Thread[int]
+    for i in 0 ..< 5:                                     # what is filled once
+      createThread(t, makeClient, i)
+      joinThread(t)
+    GC_fullCollect()
+    let before = anonKiB()
+    for i in 0 ..< 30:
+      createThread(t, makeClient, i)
+      joinThread(t)
+    GC_fullCollect()
+    checkKept(anonKiB() - before)
 
 removeDir dir
 quit(programResult)          # the server thread is in `accept`: the process ends without waiting for it

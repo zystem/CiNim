@@ -22,7 +22,7 @@
 import std/[unittest, json, os, strutils, times, atomics, tables, sets, algorithm, httpclient, net]
 import common/rqlite
 import core/[schema, scheduler, joblocks, journaldb, journalchain]
-import ../support/rqcluster
+import ../support/[rqcluster, eventlog]
 
 const
   workers = 8
@@ -44,13 +44,15 @@ type
 var
   url, profile: string
   stopFlag: Atomic[bool]
-  events: Channel[Event]
   threads: array[workers, Thread[int]]
 
 proc classify(e: ref Exception): (string, bool) =
   let name = $e.name
   let known = e of RqError or e of RqTransportError or e of HttpRequestError or e of OSError or e of IOError or e of TimeoutError or e of ProtocolError
   (name & ": " & e.msg.splitLines()[0][0 ..< min(200, e.msg.splitLines()[0].len)], known)
+
+proc sendEvent(e: Event) =
+  addEventLine $(%*{"op": ord(e.op), "worker": e.worker, "ok": e.ok, "run": e.run, "key": e.key, "error": e.error, "expected": e.expected, "detail": e.detail, "t0": e.t0, "t1": e.t1})
 
 proc load(w: int) {.thread.} =
   defer: GC_fullCollect()               # NFR-013: a thread that ends gives back what ORC keeps for it
@@ -69,7 +71,7 @@ proc load(w: int) {.thread.} =
       except Exception as e:
         (ev.error, ev.expected) = classify(e)
       ev.t1 = epochTime()
-      events.send ev
+      sendEvent ev
       if run.len == 0:
         sleep 20
         continue
@@ -81,7 +83,7 @@ proc load(w: int) {.thread.} =
         except Exception as e:
           (a.error, a.expected) = classify(e)
         a.t1 = epochTime()
-        events.send a
+        sendEvent a
       let name = "lk-" & $w & "-" & $i
       var l = Event(op: opLock, worker: w, run: run, key: name, t0: epochTime())
       try:
@@ -97,7 +99,7 @@ proc load(w: int) {.thread.} =
       except Exception as e:
         (l.error, l.expected) = classify(e)
       l.t1 = epochTime()
-      events.send l
+      sendEvent l
       sleep 20
 
 let why = available()
@@ -113,7 +115,7 @@ suite "NFR-001 the leader of rqlite is killed under the core's writes":
       var c0 = newRq(url)
       migrate(c0)
       profile = c0.seedDefaultProfile("cinim-default-ns")
-    events.open()
+    openEventLog()
     for w in 0 ..< workers: createThread(threads[w], load, w)
 
     var kills, elected, back: seq[float]
@@ -148,11 +150,12 @@ suite "NFR-001 the leader of rqlite is killed under the core's writes":
     joinThreads(threads)
 
     var all: seq[Event]
-    while true:
-      let (got, e) = events.tryRecv()
-      if not got: break
-      all.add e
-    events.close()
+    let (logged, dropped) = closeEventLog()
+    doAssert dropped == 0, "the list of events was full: " & $dropped & " were not kept"
+    for line in logged:
+      let j = parseJson(line)
+      all.add Event(op: OpKind(j["op"].getInt), worker: j["worker"].getInt, ok: j["ok"].getBool, run: j["run"].getStr, key: j["key"].getStr, error: j["error"].getStr,
+                    expected: j["expected"].getBool, detail: j["detail"].getStr, t0: j["t0"].getFloat, t1: j["t1"].getFloat)
 
     proc roundOf(t: float): int =
       ## the kill that came last before `t`; -1 before the first

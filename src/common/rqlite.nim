@@ -93,7 +93,14 @@ const defaultRetryBudgetMs* = 10_000
 
 proc newRq*(base: string; timeoutMs = 15000; retryBudgetMs = defaultRetryBudgetMs): RqClient =
   ## `retryBudgetMs` 0: a call is never sent again
-  RqClient(http: newHttpClient(timeout = timeoutMs), base: base.strip(chars = {'/'}), retryBudgetMs: retryBudgetMs)
+  ## A client of an address of http needs no TLS context. `newHttpClient` takes `sslContext = getDefaultSSL()` as its default, which makes one context for each thread, loads the certificates of the
+  ## system into it (about 3 MiB) and keeps it when the thread ends (found by AddressSanitizer, docs/database.md 12.4 step M9; tests/unit/ttlsleak.nim). rqlite is spoken to over http
+  ## (the Service of the chart); an address of https keeps the default.
+  when defined(ssl):
+    let client = if base.startsWith("https://"): newHttpClient(timeout = timeoutMs) else: newHttpClient(timeout = timeoutMs, sslContext = nil)
+  else:
+    let client = newHttpClient(timeout = timeoutMs)
+  RqClient(http: client, base: base.strip(chars = {'/'}), retryBudgetMs: retryBudgetMs)
 
 # ------------------------------------------------------------------ what a failure means
 
