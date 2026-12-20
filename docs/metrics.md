@@ -92,6 +92,7 @@ The endpoint can be turned off in Helm (`metrics.enabled: false`, on by default;
 | Metric | What |
 |---|---|
 | `cinim_component_up{kind,id}`, `cinim_component_last_seen_seconds` | state of the components (controller, executor, shim, rqlite, log circuit) |
+| `cinim_shim_states`, `cinim_shim_heartbeat_oldest_seconds`, `cinim_shim_silent` | the heartbeats of the shims, as numbers and not as a series for each Pod: how many steps the core holds a shim state for (the steps running now), how many seconds ago the oldest of their last heartbeats was (0 when there is none), and how many of them are older than the limit of the component check (30 s: a step that has gone quiet; the liveness check of the profile may allow longer). The state lives in the memory of the core (`core/shimmem.nim`), so a restart empties it and the numbers climb back with the next heartbeats (5 s) |
 | `cinim_steps{state}`, `cinim_runs{state}` | number of steps and runs by state |
 | `cinim_unread_pods{namespace}` | finished step Pods kept 14 days because core could not read their result or log (an alert in `GET /api/v1/alerts`) |
 | `cinim_launch_gate_open` | 1 if the launch gate is open (RUN-015) |
