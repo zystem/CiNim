@@ -106,4 +106,4 @@ suite "RUN-008 the lease of a run":
       check c.query(%*[["SELECT state FROM runs WHERE id = ?", r]])["results"][0]["values"][0][0].getStr == "RUNNING"
       check fin(a).answered
       check c.query(%*[["SELECT state FROM runs WHERE id = ?", r]])["results"][0]["values"][0][0].getStr == "OK"
-      check untilOf(r) == 0
+      check c.query(%*[["SELECT count(*) FROM run_live WHERE run_id = ?", r]])["results"][0]["values"][0][0].getInt == 0          # a run that has ended has no lease and no live row (docs/database.md, 5.3)

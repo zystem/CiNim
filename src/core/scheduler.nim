@@ -12,7 +12,7 @@ import protobuf_serialization/files/type_generator
 import common/[rqlite, states, shimstate, memstats, ctrlauth, luaapi, conductorplan, stepenv, scriptsource, bytestr]
 import ctrlpresence, logwindow, keptpods, stepsecrets, registries, deployprofiles, projectpolicy, runparams, objectstore, runstorage, ctrlconfig
 import std/options
-import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, hubmetrics, bundles, shimmem, archive, rqmonitor, restoredrill
+import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, schemav3, hubmetrics, bundles, shimmem, archive, rqmonitor, restoredrill
 
 import ../../build/nimproto/protos     # the types of the messages, made once by tools/proto/nim_flatten.sh (the macro import_proto3 took 7 s in every compile)
 export protos
@@ -135,7 +135,7 @@ proc createRun*(co: Core; script: string; tenantId = "t1"; profileId = ""; param
       st.add %claim.triggerId
       st.add %result
   batch.add runStmt
-  batch.add liveStmt
+  if initial != protoName(rsAborted): batch.add liveStmt          # a run that is over when it is made never has a live row (docs/database.md, 5.3)
   let written = c.execute(batch, transaction = true)
   if claimed and written["results"][0]{"rows_affected"}.getInt == 0:
     reset(result)                              # the claim was not made: no run (and `reset` for the leak of `return` after `result` was written, tests/unit/tleakshapes.nim)
@@ -172,7 +172,6 @@ proc abortRun*(c: var RqClient; runId: string; now: int64): tuple[outcome: Abort
   if not canRun(cur, rsAborted): return (coAlreadyFinished, was)
   let res = c.execute(%*[
     ["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1 WHERE id = ? AND state = ?", protoName(rsAborted), now * 1000, now * 1000, runId, was],
-    ["UPDATE run_live SET lease_until = 0 WHERE run_id = ? AND EXISTS (SELECT 1 FROM runs WHERE id = ? AND state = ?)", runId, runId, protoName(rsAborted)],
     ["UPDATE steps SET state = ?, finished_at = ?, version = version + 1 WHERE run_id = ? AND state IN (?, ?, ?) AND EXISTS (SELECT 1 FROM runs WHERE id = ? AND state = ?)",
      protoName(ssAborted), now * 1000, runId, protoName(ssPending), protoName(ssStarting), protoName(ssRunning), runId, protoName(rsAborted)]], transaction = true)
   if res["results"][0]{"rows_affected"}.getInt == 0:
@@ -303,16 +302,17 @@ proc retryRun*(c: var RqClient; runId: string; now: int64): tuple[outcome: Retry
   try:
     again = c.appendRow(runId, "retry#" & $markers, "retry", $keys, "", alongside = %*[
     ["UPDATE runs SET state = ?, updated_at = ?, finished_at = 0, version = version + 1, fail_code = '', fail_message = '' WHERE id = ? AND state = ?", protoName(rsRunning), now * 1000, runId, was],
-    ["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", runId],
     # the attempts that were under way are over (the table keeps every attempt: a retry no longer overwrites them)
     ["UPDATE step_attempts SET finished_at = ?, termination = CASE WHEN termination = '' THEN 'abandoned' ELSE termination END WHERE run_id = ? AND finished_at = 0 AND " &
      "(ordinal, attempt) IN (SELECT ordinal, attempt FROM steps WHERE run_id = ? AND state IN (?, ?, ?))",
      now * 1000, runId, runId, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)],
     ["UPDATE steps SET state = ?, attempt = attempt + 1, retries = retries + 1, wait_reason = '', not_before = 0, claimed_at = 0, finished_at = 0, version = version + 1 " &
-     "WHERE run_id = ? AND state IN (?, ?, ?)", protoName(ssPending), runId, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)]])
-  except RqError:
+     "WHERE run_id = ? AND state IN (?, ?, ?)", protoName(ssPending), runId, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut)]], revive = true)
+  except RqError as e:
     # the run was archived between the check and the write: the database refused to reopen it, and nothing of the transaction was kept
     if c.retryPlan(runId).outcome == roArchived: return (roArchived, was, @[])
+    # the run is not over any more (another retry came first): the guard found no live row to make and refused the record
+    if journalStaleMessage in e.msg: return (roNotRetryable, was, @[])
     raise
   if not again: return (roNotRetryable, was, @[])          # another retry of the same run won the race: this one did nothing
   kickProfile(profileOfRun(c, runId, ""))
@@ -708,13 +708,23 @@ proc applyTransition*(c: var RqClient; policy: RetryPolicy; t: PodTransition) =
       try:
         # the step is closed out and its result goes into the journal, chained, in one transaction; if the record is already there
         # (a retried poll) nothing is done again
-        discard c.appendRow(t.step.run_id, stepJournalKey(c, t.step.run_id, int(t.step.seq)), "job_sh", plv[0][0].getStr, res, alongside = %*[
+        let stepState = protoName(if t.exit_code == 0: ssOk else: ssFailed)
+        let recorded = c.appendRow(t.step.run_id, stepJournalKey(c, t.step.run_id, int(t.step.seq)), "job_sh", plv[0][0].getStr, res, alongside = %*[
           ensureAttempt(t.step.run_id, int(t.step.seq), attempt),
           ["UPDATE step_attempts SET exit_code = ?, termination = ?, pod_reason = ?, pod_message = ?, pod_diag = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?",
            t.exit_code, reason, podReason, podMessage, podDiag, now * 1000, t.step.run_id, int(t.step.seq), attempt],
-          ["UPDATE steps SET state = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?",
-           protoName(if t.exit_code == 0: ssOk else: ssFailed), now * 1000, t.step.run_id, int(t.step.seq), attempt],
+          ["UPDATE steps SET state = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ?", stepState, now * 1000, t.step.run_id, int(t.step.seq), attempt],
           ["UPDATE run_live SET dirty = 1 WHERE run_id = ?", t.step.run_id]])
+        if not recorded:
+          # no record: the call has one already (a retried poll), or the run has ended and has no journal to add to (docs/database.md, 5.3: its chain is what its tip says). The step is closed all the
+          # same when it was not, so that no step of an ended run stays RUNNING for ever; each statement does nothing to a step that has ended
+          discard c.execute(%*[ensureAttempt(t.step.run_id, int(t.step.seq), attempt),
+            ["UPDATE step_attempts SET exit_code = ?, termination = ?, pod_reason = ?, pod_message = ?, pod_diag = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND finished_at = 0 " &
+             "AND EXISTS (SELECT 1 FROM steps WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state IN (?, ?, ?))",
+             t.exit_code, reason, podReason, podMessage, podDiag, now * 1000, t.step.run_id, int(t.step.seq), attempt,
+             t.step.run_id, int(t.step.seq), attempt, protoName(ssPending), protoName(ssStarting), protoName(ssRunning)],
+            ["UPDATE steps SET state = ?, finished_at = ? WHERE run_id = ? AND ordinal = ? AND attempt = ? AND state IN (?, ?, ?)", stepState, now * 1000, t.step.run_id, int(t.step.seq), attempt,
+             protoName(ssPending), protoName(ssStarting), protoName(ssRunning)]], transaction = true)
         # the shim could not hand over its artifacts or its log: they are on the run's volume, to be fetched when the controller is told to (core/drains.nim)
         c.noteUndelivered(t.step.run_id, int(t.step.seq), attempt, reason, int(t.exit_code), now)
       except RqError as e:
@@ -1117,8 +1127,7 @@ proc grantLease*(c: var RqClient; master, candidate, owner: string; versions: se
     stderr.writeLine "core: the journal of run " & candidate & " is corrupt: " & v.check.why & "; the run ends"
     let endedAt = getTime().toUnix() * 1000
     discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = 'journal_corrupt', fail_message = ? " &
-      "WHERE id = ? AND state IN (?, ?)", protoName(rsInfrastructureError), endedAt, endedAt, v.check.why, candidate, protoName(rsQueued), protoName(rsRunning)],
-      ["UPDATE run_live SET lease_until = 0 WHERE run_id = ?", candidate]], transaction = true)
+      "WHERE id = ? AND state IN (?, ?)", protoName(rsInfrastructureError), endedAt, endedAt, v.check.why, candidate, protoName(rsQueued), protoName(rsRunning)]], transaction = true)
     return none(LeaseGranted)
   let vr = c.query(%*[["SELECT api_version, source_repository, source_commit, source_path, source_base FROM runs WHERE id = ?", candidate]])["results"][0]{"values"}
   var given = runParams(c, candidate).mapIt(ParamsEntry(key: it[0], value: it[1]))
@@ -1504,18 +1513,15 @@ proc handleFinish*(c: var RqClient; req: FinishRun; master: string): ExecutorRes
   if not caller.ok: return leaseLost(caller.why)
   let now = getTime().toUnix() * 1000
   # why a run did not succeed is kept with it (the API shows it as `failure`): the script's error, the parameter that was refused, the limit. The totals of the steps and the tip of the journal
-  # are kept with the result: the list of runs reads them, and the archive of the run is checked against the tip (docs/database.md, 5.3 and 5.5)
-  discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = ?, fail_message = ?, " &
-    "steps_total = (SELECT count(*) FROM steps WHERE run_id = ?), steps_failed = (SELECT count(*) FROM steps WHERE run_id = ? AND state IN (?, ?, ?)), " &
-    "journal_tip = COALESCE((SELECT journal_tip FROM run_live WHERE run_id = ?), '') WHERE id = ?",
+  # that the list of runs and the archive read, and the end of the live row, are written by the trigger `runs_end` of the same update (core/schemav4.nim, docs/database.md 5.3)
+  discard c.execute(%*[["UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, version = version + 1, fail_code = ?, fail_message = ? WHERE id = ?",
     protoName(case req.state
               of RUN_STATE_OK: rsOk
               of RUN_STATE_FAILED: rsFailed
               else: rsInfrastructureError), now, now,
     (if req.state == RUN_STATE_OK: "" else: req.code[0 ..< min(req.code.len, 64)]),
     (if req.state == RUN_STATE_OK: "" else: req.message[0 ..< min(req.message.len, maxFailMessage)]),
-    req.run_id, req.run_id, protoName(ssFailed), protoName(ssLost), protoName(ssTimedOut), req.run_id, req.run_id]])
-  giveBackLease(c, req.run_id, caller.attempt)
+    req.run_id]])
   c.releaseRun(req.run_id, getTime().toUnix())          # a run that has ended holds no lock of a job (core/joblocks.nim)
   ExecutorResponse(header: Header(protocol: 1), body: ExecutorResponseBody(kind: ExecutorResponseBodyKind.result,
     result: HostResult(suspended: false)))
