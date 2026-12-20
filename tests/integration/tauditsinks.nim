@@ -84,7 +84,10 @@ proc tlsServer(port: int) {.thread.} =
       s.accept(cl)
       try:
         wrapConnectedSocket(ctx.sslContext, cl, handshakeAsServer)
-        if cl.sslHandle.SSL_get_peer_certificate != nil: withLock lock: inc tlsPeerCert[port - tlsGood]
+        let peer = cl.sslHandle.SSL_get_peer_certificate         # a new reference to the certificate of the client: it is freed here (AddressSanitizer found it kept, step M9)
+        if peer != nil:
+          X509_free(peer)
+          withLock lock: inc tlsPeerCert[port - tlsGood]
         var got = ""
         collect(cl, got)
         withLock lock: tlsData[port - tlsGood].add got

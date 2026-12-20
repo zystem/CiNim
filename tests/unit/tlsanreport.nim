@@ -48,6 +48,19 @@ let
     #3 0x1 in app::prepare(ptr<guildenserver::GuildenServerObj>) /home/u/github/CiNim/src/common/httpsrv.nim:40
     #4 0x1 in httpserver::handleHttpThreadInitialization(ptr<guildenserver::GuildenServerObj>) $gs/httpserver.nim:105
 """)
+  zoneCache = block1("Direct", 512, 8, alloc & """
+    #3 0x1 in nimNewObjUninit $nim/system/arc.nim:144
+    #4 0x1 in times::newTimezone(string, proc<times::ZonedTime, times::Time>, proc<times::ZonedTime, times::Time>) $nim/pure/times.nim:1100
+    #5 0x1 in times::utc $nim/pure/times.nim:1394
+    #6 0x1 in times::utc(times::Time) $nim/pure/times.nim:1410
+    #7 0x1 in auditevent::eventJson(int64, int64, string, string, string, string, string, bool) /home/u/github/CiNim/src/core/auditevent.nim:27
+    #8 0x1 in trqleaderwrites::load(int) /home/u/github/CiNim/tests/integration/trqleaderwrites.nim:142
+""")
+  ourZone = block1("Direct", 64, 1, alloc & """
+    #3 0x1 in nimNewObjUninit $nim/system/arc.nim:144
+    #4 0x1 in times::newTimezone(string, proc<times::ZonedTime, times::Time>, proc<times::ZonedTime, times::Time>) $nim/pure/times.nim:1100
+    #5 0x1 in mytz::makeZone() /home/u/github/CiNim/src/core/mytz.nim:12
+""")
   ours = block1("Direct", 17, 1, alloc & """
     #3 0x1 in totp::base32Decode(string) /home/u/github/CiNim/src/core/totp.nim:85
     #4 0x1 in NimMainModule /home/u/github/CiNim/tests/unit/ttotp.nim:64
@@ -72,6 +85,12 @@ suite "NFR-013 the classifier of LeakSanitizer reports":
     check s.counts[httpContext] == 2 and s.bytes[httpContext] == 801216
     check s.counts[threadRoots] == 1 and s.bytes[threadRoots] == 131072
     check s.counts.len == 2
+
+  test "NFR-013 the time zone that std/times keeps for a thread is counted and does not fail, and a zone that code of ours makes does":
+    let s = summarize(report([zoneCache], 512, 8))
+    check s.failing.len == 0 and s.counts == {timeZone: 1}.toTable and s.bytes[timeZone] == 512
+    let t = summarize(report([ourZone], 64, 1))
+    check t.failing.len == 1 and t.counts == {ofOurs: 1}.toTable
 
   test "NFR-013 a leak of ours fails, and what looks like the library's but is not fails too":
     # our own thread that did not give back its list; a callback of ours that the library's initialisation calls; an object of a handler of ours in a library's thread

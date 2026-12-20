@@ -43,6 +43,16 @@ suite "NFR-001 the journal of a run as a compare-and-swap":
       let v = c.verifyJournal(run)
       v.check.verdict == cvOk
 
+    test "NFR-001 the lock of the journal counts how often it was taken, and how long it was waited for and held (journalLockStats, the metrics cinim_journal_lock_*; docs/database.md 12.2)":
+      let run = makeRun()
+      let before = journalLockStats()
+      check c.appendRow(run, "a", "test", "p", "")
+      check c.appendRow(run, "b", "test", "p", "")
+      let after = journalLockStats()
+      check after.taken - before.taken == 2
+      check after.heldMicros > before.heldMicros                      # the call to the database is made with the lock held: it took some time
+      check after.waitMicros >= before.waitMicros
+
     test "NFR-001 records are a chain, and a record costs one call once the position of the run is known":
       let run = makeRun()
       check c.appendRow(run, "k0", "job_sh", "p0", "r0", alongside = effect(run, "k0"))

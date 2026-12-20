@@ -43,9 +43,10 @@ task testcontract, "Run protocol contract tests (need buf and the Python protoc 
   exec "nim c -r --hints:off --warnings:off --outdir:build/tests tests/contract/tproto_v0.nim"
   exec "nim c -r --hints:off --warnings:off --outdir:build/tests tests/contract/tproto_compat.nim"
 
-task testint, "Run integration tests (need a cluster: CINIM_RQLITE_URL and the command in CINIM_KUBECTL that names it; see README)":
-  exec "nim c -r --hints:off --warnings:off --outdir:build/tests tests/integration/trqlite.nim"
-  exec "nim c -r --hints:off --warnings:off -p:src --outdir:build/tests tests/integration/torgruns.nim"     # needs CINIM_RQLITE_URL: a scratch rqlite
+task testint, "Run the integration tests: tools/test/run.sh -i, the entry point of CI too (a scratch rqlite cluster of two nodes for each worker: Docker or CINIM_RQLITE_BIN; the Kubernetes scenario is `nimble testk8s`)":
+  exec "tools/test/run.sh -i"
+
+task testk8s, "Run the end-to-end suite in a cluster (needs CINIM_RQLITE_URL and the command in CINIM_KUBECTL that names the cluster; see README)":
   # The end-to-end suite builds and runs core, job-controller and executor-service itself (see the header of
   # tests/integration/tm1skeleton.nim); the job-controller reaches the API server through a `kubectl proxy` that the test starts. The channels (gRPC with mutual TLS; the tests make their own keys, tools/grpc/gen_tls.sh) need a static
   # nghttp2 in /opt/nghttp2 (or -d:nghttp2Prefix); the HTTP layer (GuildenStern, D-25) needs no build-time prefix.

@@ -558,6 +558,13 @@ proc renderCoreMetrics*(co: Core): string =
   let g = currentGate()
   result.add "# HELP cinim_unread_pods Finished step Pods kept because their result or log could not be read (an alert in the API).\n# TYPE cinim_unread_pods gauge\n"
   for (ns, n) in keptCounts(): result.add "cinim_unread_pods{namespace=\"" & ns & "\"} " & $n & "\n"
+  let jl = journalLockStats()
+  result.add "# HELP cinim_journal_lock_acquisitions_total How often the lock of the run journal was taken (every record of every run and every check of a journal).\n# TYPE cinim_journal_lock_acquisitions_total counter\n" &
+             "cinim_journal_lock_acquisitions_total " & $jl.taken & "\n" &
+             "# HELP cinim_journal_lock_wait_seconds_total Seconds that callers waited for the lock of the run journal: what one long journal costs the short ones (docs/database.md 12.2).\n# TYPE cinim_journal_lock_wait_seconds_total counter\n" &
+             "cinim_journal_lock_wait_seconds_total " & formatFloat(jl.waitMicros.float / 1e6, ffDecimal, 6) & "\n" &
+             "# HELP cinim_journal_lock_held_seconds_total Seconds that the lock of the run journal was held (the whole call to the database is made under it).\n# TYPE cinim_journal_lock_held_seconds_total counter\n" &
+             "cinim_journal_lock_held_seconds_total " & formatFloat(jl.heldMicros.float / 1e6, ffDecimal, 6) & "\n"
   result.add "# HELP cinim_launch_gate_open 1 when new steps may start (RUN-015).\n# TYPE cinim_launch_gate_open gauge\n" &
              "cinim_launch_gate_open " & (if g.isOpen: "1" else: "0") & "\n"
   try:

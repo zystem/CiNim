@@ -81,7 +81,7 @@ proc startNode(c: var RqCluster; k: int) =
     c.nodes[k].pid = spawnLogged(c.bin, c.nodeArgs(k, c.nodes[k].dir), c.dir / c.nodes[k].name & ".log")
 
 proc get(port: int; path: string; timeoutMs = 2000): tuple[code: int, body: string] =
-  var h = newHttpClient(timeout = timeoutMs)
+  var h = newHttpClient(timeout = timeoutMs, sslContext = nil)      # http only: no default TLS context for the thread
   defer: h.close()
   try:
     let r = h.get("http://127.0.0.1:" & $port & path)
