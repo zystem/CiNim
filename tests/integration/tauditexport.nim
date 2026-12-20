@@ -95,7 +95,7 @@ suite "D-97 delivery":
 
     test "a new sink starts at the newest event and gets what comes after; the cursor moves, so nothing is sent twice":
       ev(1)
-      c.putSink(parseSink("u", %*{"url": "syslog+udp://127.0.0.1:24881"}).sink, false)
+      c.putSink(parseSink("u", %*{"url": "syslog+udp://127.0.0.1:24881", "format": "rfc3164"}).sink, false)
       ev(2); ev(3, "denied")
       check deliverAudit(url, t0) == 2
       sleep 300
@@ -107,7 +107,7 @@ suite "D-97 delivery":
       check c.listSinks()[0].cursor > 0 and c.listSinks()[0].lastOkAt == t0 + 2 and c.listSinks()[0].lastError == ""
     test "TCP: the lines come in order, one to a line":
       discard c.execute(%*[["DELETE FROM audit_sinks"]])
-      c.putSink(parseSink("t", %*{"url": "syslog+tcp://127.0.0.1:24882"}).sink, false)
+      c.putSink(parseSink("t", %*{"url": "syslog+tcp://127.0.0.1:24882", "format": "rfc3164", "framing": "newline"}).sink, false)
       ev(5); ev(6); ev(7)
       check deliverAudit(url, t0 + 3) == 3
       sleep 500
