@@ -42,6 +42,7 @@ type
   RunView = object
     id, state, organization, project, created, updated, repository, commit, path, waitReason, failureCode, failureMessage, took: string
     queue: string                    ## D-94: why a QUEUED run is not led yet
+    retryOf: string                  ## the run this one is the retry of (a run that was archived is run again as a new run, core/rerun.nim)
     approval: string                 ## D-93: what the run waits for, or how the wait ended
     canApprove: bool                 ## approve / reject buttons
     canAbort, canRetry: bool         ## the buttons of the page: `actions` of the run, as the core says them
@@ -589,6 +590,7 @@ proc runPage(cfg: UiConfig; api: CoreApi; token, id: string): UiResponse =
                   took: runTook(j{"state"}.getStr, j{"created_at"}.getStr, j{"updated_at"}.getStr, getTime().toUnix),
                   repository: j{"source"}{"repository"}.getStr, commit: j{"source"}{"commit"}.getStr, path: j{"source"}{"path"}.getStr)
   if not isSlug(v.organization): v.organization = ""
+  if isId(j{"retry_of"}.getStr): v.retryOf = j["retry_of"].getStr
   v.canAbort = j{"actions"}{"abort"}.getBool        # the core's word: the state of the run allows it and so do the rights of this user in this organisation
   v.canRetry = j{"actions"}{"retry"}.getBool
   v.canApprove = j{"actions"}{"approve"}.getBool
@@ -618,7 +620,10 @@ proc runAction(cfg: UiConfig; api: CoreApi; req: UiRequest; token, id, action: s
   let r = api.post(token, "/api/v1/runs/" & id & ":" & action, (if action in ["approve", "reject"]: $(%*{"comment": req.form.getOrDefault("comment").strip[0 ..< min(500, req.form.getOrDefault("comment").strip.len)]}) else: "{}"))
   let back = cfg.base & "/runs/" & id
   case r.status
-  of asOk: redirect(back)
+  of asOk:
+    # a retry of a run that was archived makes a new run (201, its id in the answer): go to that one, not to the old
+    let made = r.body{"id"}.getStr
+    if action == "retry" and made != id and isId(made): redirect(cfg.base & "/runs/" & made) else: redirect(back)
   of asRefused: messagePage(cfg, 409, true, (case action
     of "abort": "The run was not stopped"
     of "approve": "The run was not approved"

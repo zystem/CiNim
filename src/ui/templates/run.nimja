@@ -7,6 +7,7 @@
 {% if run.project.len > 0 %}<dt>Project</dt><dd>{{ h(run.project) }}</dd>{% endif %}
 <dt>Started</dt><dd>{{ h(run.created) }}</dd><dt>Updated</dt><dd>{{ h(run.updated) }}</dd>{% if run.took.len > 0 %}<dt>Took</dt><dd>{{ h(run.took) }}</dd>{% endif %}
 {% if run.repository.len > 0 %}<dt>Pipeline</dt><dd>{{ h(run.path) }}</dd><dt>Source</dt><dd>{{ h(run.repository) }} @ <code>{{ h(run.commit) }}</code></dd>{% endif %}
+{% if run.retryOf.len > 0 %}<dt>Retry of</dt><dd><a href="{{ h(base) }}/runs/{{ h(run.retryOf) }}">{{ h(run.retryOf) }}</a> (its steps that succeeded are taken as they were)</dd>{% endif %}
 {% if run.queue.len > 0 %}<dt>Queue</dt><dd>{{ h(run.queue) }}</dd>{% endif %}
 {% if run.approval.len > 0 %}<dt>Approval</dt><dd>{{ h(run.approval) }}</dd>{% endif %}
 {% if run.waitReason.len > 0 %}<dt>Waiting</dt><dd>{{ h(run.waitReason) }}</dd>{% endif %}

@@ -37,3 +37,7 @@ proc checkChain*(rows: seq[Row]; tip: string): ChainCheck =
     prev = r.hash
   if tip != prev: return ChainCheck(verdict: cvBroken, at: -1, why: "the newest records of the journal are missing or changed")
   ChainCheck(verdict: cvOk, at: -1)
+
+func stepKeyOf*(ordinal, retries: int): string =
+  ## the key of a step's answer in the journal: `s<number>`, and `s<number>~<n>` after the step has been run again n times (docs/parallel.md section 11)
+  if retries > 0: "s" & $ordinal & "~" & $retries else: "s" & $ordinal

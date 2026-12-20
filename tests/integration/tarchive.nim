@@ -189,7 +189,7 @@ suite "docs/database.md 5.5 the archive of runs":
       let r = ended()
       check exportOne(r, be) == eoDone
       check c.retryRun(r, now).outcome == roArchived
-      check c.runActions(r, "FAILED").retry == false
+      check c.runActions(r, "FAILED").retry == true             # offered: an archived run is run again as a new run (core/rerun.nim, tests/integration/trerun.nim)
       expect RqError: discard c.execute(%*[["UPDATE runs SET state = 'RUNNING', finished_at = 0 WHERE id = ?", r]])
       check runRow(r).state == "FAILED"
     test "NFR-010 the rows of a run are deleted only when its pointer is published":

@@ -1,9 +1,12 @@
-## Migration 9 of the schema (docs/database.md, 12.4, step M8 item 4): where the archive of the audit is. An anchor (`audit_anchors`, section 5.8) now names a **segment of the chain** that was written to a
-## store: the store, the key of the object, its SHA-256 and the number of events in it, with the range of `seq` and the hash of the head that the table had already. `exported_at` is when the object was written
-## and read back (0: not exported). A segment is made by `core/auditarchive.nim` for the events that are a week short of their term.
-## (**Numbered 9 here, and 10 when it meets `runs.retry_of` of the other branch** (`m8-retry-archived`, also numbered 9 there): the second of the two to be merged is renumbered in its merge.)
+## Migration 9 of the schema (docs/database.md, 12.4, step M8 item 3): `runs.retry_of`, the id of the run that this one is the retry of. A run that was archived cannot be run again where it
+## is (its rows are gone, `core/scheduler.nim` `retryRun` says `run_archived`); `core/rerun.nim` makes a **new** run from its verified archive and keeps here which run it came from. `''` is none, as
+## it is in `parent_run_id`. There is no key: the old run may be deleted at the end of its term while the new one stays. The partial index is for the one question the code asks of the column, whether
+## a run is being retried now (`rerunArchived`), so it holds only the runs that are retries.
 import ./migrate
 
-const v9* = Migration(version: 9, name: "the archive of the audit: the object of an anchor (docs/database.md, 12.4 M8)", statements: @[],
-  addColumns: @[("audit_anchors", "store", "TEXT NOT NULL DEFAULT ''"), ("audit_anchors", "key", "TEXT NOT NULL DEFAULT ''"),
-                ("audit_anchors", "sha256", "TEXT NOT NULL DEFAULT ''"), ("audit_anchors", "events", "INTEGER NOT NULL DEFAULT 0")])
+const v9ddl = [
+  "CREATE INDEX IF NOT EXISTS runs_retry_of ON runs (retry_of) WHERE retry_of <> ''",
+]
+
+const v9* = Migration(version: 9, name: "the run that a run is the retry of (docs/database.md, 12.4 M8)", statements: @v9ddl,
+  addColumns: @[("runs", "retry_of", "TEXT NOT NULL DEFAULT ''")])

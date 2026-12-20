@@ -1,10 +1,10 @@
-## docs/database.md, 12.4 (step M8, item 4), 5.8: the archive of the audit (`core/auditarchive.nim`). Here the part that needs no database: migration 9 on SQLite in memory, the key and the time of a segment,
+## docs/database.md, 12.4 (step M8, item 4), 5.8: the archive of the audit (`core/auditarchive.nim`). Here the part that needs no database: migration 10 on SQLite in memory, the key and the time of a segment,
 ## the check of a chain of events (the hashes worked out again), and the object (what is written and what is read back, and the ways it can be damaged). The whole archive, with rqlite and a store in
 ## memory, is tests/integration/tauditarchive.nim.
 import std/[unittest, json, strutils, sequtils]
 import db_connector/db_sqlite
 import nimgrpc/compress/gzip
-import core/[schema, schemav9, migrate, audit, auditarchive]
+import core/[schema, schemav10, migrate, audit, auditarchive]
 
 proc upTo(n: int): DbConn =
   result = open(":memory:", "", "", "")
@@ -28,13 +28,13 @@ proc pack(lines: seq[string]): string =
   result = newString(p.len)
   copyMem(addr result[0], unsafeAddr p[0], p.len)
 
-suite "docs/database.md 12.4 M8 migration 9: where the archive of the audit is":
-  test "the step is number 9, and the core runs it":
-    check v9.version == 9 and migrations.anyIt(it.version == 9)
+suite "docs/database.md 12.4 M8 migration 10: where the archive of the audit is":
+  test "the step is number 10, and the core runs it":
+    check v10.version == 10 and migrations.anyIt(it.version == 10)
   test "NFR-010 the step's checksum does not change after it was released: a change is a new step (docs/database.md, section 7)":
-    check v9.checksum == "7f34934f2ef8bf298923b9094278bdab5599f45f0e1e5fa44c5ac02cdd5afecf"
+    check v10.checksum == "cb1eedeb233212991ef55201c62dbb440f8a2fe4bbb50aa02f9972deb1eb5c0d"
   test "an anchor has the store, the key, the SHA-256 and the number of events of its segment, and an old one has none":
-    let db = upTo(9)
+    let db = upTo(10)
     db.exec(sql"INSERT INTO audit_anchors (chain, from_seq, to_seq, head_hash, at) VALUES ('audit', 1, 5, 'h', 1)")
     check db.getValue(sql"SELECT store || '|' || key || '|' || sha256 || '|' || events FROM audit_anchors") == "|||0"
     db.exec(sql"UPDATE audit_anchors SET store = 's', key = 'audit/k', sha256 = 'x', events = 5, exported_at = 2")

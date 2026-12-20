@@ -9,7 +9,7 @@
 import std/[json, os, strutils, uri, times, atomics, tables, httpclient, options, sets]
 import ../common/httpsrv
 import ../common/scriptsource
-import archive, auditarchive, oidc, mfa, webauthn, vcsapprove, accesscode, auditexport, prstatus, webhooks, approvals, teams, ldapauth, registries, deployprofiles, projectpolicy, audit, joblocks, orgvars, pwcheck, runlist, runrequest, runstorage, scheduler, loggate, logcircuit, retrypolicy, schema, orgrules, routerclient, kubeapi, orgprovision, orgreconcile, logwindow, keptpods, apiauth, stepsecrets, secretvault, vaultsetup, runparams, triggers, objectstore, groups, holds, cachestore, varaudit, preflight
+import archive, rerun, auditarchive, oidc, mfa, webauthn, vcsapprove, accesscode, auditexport, prstatus, webhooks, approvals, teams, ldapauth, registries, deployprofiles, projectpolicy, audit, joblocks, orgvars, pwcheck, runlist, runrequest, runstorage, scheduler, loggate, logcircuit, retrypolicy, schema, orgrules, routerclient, kubeapi, orgprovision, orgreconcile, logwindow, keptpods, apiauth, stepsecrets, secretvault, vaultsetup, runparams, triggers, objectstore, groups, holds, cachestore, varaudit, preflight
 import ../common/luaapi
 import ../common/rqlite
 import ../common/dbready
@@ -2793,7 +2793,24 @@ proc runRetry(who: Principal; rest: string): bool =
   of roNotRetryable: problem(Http409, "run_not_retryable", "only a run that ended FAILED, INFRASTRUCTURE_ERROR or TIMED_OUT can be run again (this one is " & done.state & ")")
   of roNothingToRetry: problem(Http409, "nothing_to_retry", "no step of this run failed: the script itself ended it, and running it again would end it the same way")
   of roVolumeGone: problem(Http409, "volume_gone", "the volume of this run is gone: start a new run")
-  of roArchived: problem(Http409, "run_archived", "this run was archived (its steps and its journal are in the store of the history, not in the database): start a new run")
+  of roArchived:
+    # the rows of the run are gone: a new run is made from its verified archive, with the steps that succeeded taken as they were (core/rerun.nim, docs/archive.md)
+    let askedProfile = rc.query(%*[["SELECT profile_id FROM runs WHERE id = ?", runId]])["results"][0]{"values"}
+    if askedProfile != nil and askedProfile.len > 0 and rc.queueIsFull(askedProfile[0][0].getStr):
+      problem(Http429, "queue_full", "this organisation has " & $maxUnfinishedRuns & " runs that have not ended; try again when some have")
+      return true
+    let again = rc.rerunArchived(newStoreSet(), runId, actorOf(who), getTime().toUnix())
+    case again.outcome
+    of rrMade:
+      rc.record(getTime().toUnix(), actorOf(who), "run.retry", runId, "ok", "new run " & again.runId & ", steps taken " & $again.reused & ", steps again " & $again.rerun)
+      jsonOk(Http201, %*{"id": again.runId, "retry_of": runId, "state": "QUEUED", "reused_steps": again.reused, "retried_steps": again.rerun})
+    of rrNotArchived: problem(Http409, "run_not_retryable", "the run is not archived any more or was never: ask again")
+    of rrNotRetryable: problem(Http409, "run_not_retryable", "only a run that ended FAILED, INFRASTRUCTURE_ERROR or TIMED_OUT can be run again (this one is " & again.why & ")")
+    of rrNothingToRetry: problem(Http409, "nothing_to_retry", "no step of this run failed: the script itself ended it, and running it again would end it the same way")
+    of rrArchiveBad: problem(Http409, "archive_unreadable", "the archive of this run cannot be used, so nothing is made from it: " & again.why)
+    of rrNoScript: problem(Http409, "archive_unreadable", "the script of this run is not in its archive, so it cannot be run again: start a new run")
+    of rrNeedsFiles: problem(Http409, "artifacts_not_carried", "this run's steps that succeeded left files (artifacts: " & again.why & "), and a new run does not have them: start a new run")
+    of rrAlreadyRetrying: problem(Http409, "already_retrying", "a retry of this run is under way: wait for it to end")
   of roRetried:
     rc.record(getTime().toUnix(), actorOf(who), "run.retry", runId, "ok", "steps " & $done.steps)
     jsonOk(Http200, %*{"id": runId, "state": done.state, "retried_steps": done.steps})
