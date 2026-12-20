@@ -1,9 +1,10 @@
+## (Migration 6, the options of an audit sink, is the last suite of this file: it needs the same SQLite set-up.)
 ## docs/database.md, 5.7 and 12.4 (step M5), NFR-001: the outbox for the statuses of pull requests and the export of the audit. Migration 5 (`core/schemav5.nim`) makes the triggers `runs_pr_status_new` and
 ## `runs_pr_status_move`, which write the row of a run in the transaction of the change, drops `runs.status_sent` and turns the cursors of the audit sinks into ids of the outbox. Here the triggers and the
 ## move of the data on SQLite in memory; the core's own code against a real cluster is tests/integration/toutbox.nim.
 import std/[unittest, strutils, json]
 import db_connector/db_sqlite
-import core/[schema, schemav1, schemav2, schemav3, schemav4, schemav5, auditexport]
+import core/[schema, schemav1, schemav2, schemav3, schemav4, schemav5, schemav6, auditexport]
 
 proc upTo4(): DbConn =
   result = open(":memory:", "", "", "")
@@ -119,3 +120,26 @@ suite "NFR-001 the outbox: migration 5 (docs/database.md, 5.7)":
     db.exec(sql"INSERT INTO audit_sinks (name, url, enabled, cursor) VALUES ('off', 'https://o', 0, 0)")
     db.applyV5()
     check db.rows("audit_export").len == 0
+
+suite "D-97 migration 6: the options of an audit sink (docs/database.md, 12.4 M5a)":
+  proc applyV6(db: DbConn) =
+    for col in v6.addColumns: db.exec(sql("ALTER TABLE " & col.table & " ADD COLUMN " & col.column & " " & col.definition))
+    for st in v6.statements: db.exec(sql(st))
+  test "NFR-001 the step is number 6, and the core runs all six":
+    check v6.version == 6 and migrations.len >= 6 and migrations[5].version == 6
+  test "NFR-010 the step's checksum does not change after it was released: a change is a new step (docs/database.md, section 7)":
+    check v6.checksum == "1068a9a62d912996fab1e725b27af61917a4d843491a99269867a79a4e2eb163"
+  test "D-97 the sinks that exist keep what they did: syslog over UDP and TCP send RFC 3164 (TCP a message to a line), the others have no options":
+    let db = upTo4()
+    db.applyV5()
+    db.exec(sql"INSERT INTO audit_sinks (name, url, enabled, cursor) VALUES ('u', 'syslog+udp://h:514', 1, 3), ('t', 'syslog+tcp://h:514', 1, 4), ('h', 'https://siem/in', 1, 5)")
+    db.applyV6()
+    check parseJson(db.getValue(sql"SELECT options FROM audit_sinks WHERE name = 'u'")) == %*{"format": "rfc3164", "max_bytes": 2048}
+    check parseJson(db.getValue(sql"SELECT options FROM audit_sinks WHERE name = 't'")) == %*{"format": "rfc3164", "framing": "newline"}
+    check db.getValue(sql"SELECT options FROM audit_sinks WHERE name = 'h'") == "{}"
+    check db.getValue(sql"SELECT cursor FROM audit_sinks WHERE name = 'u'") == "3"
+  test "D-97 the column takes JSON only":
+    let db = upTo4()
+    db.applyV5()
+    db.applyV6()
+    expect DbError: db.exec(sql"INSERT INTO audit_sinks (name, url, options) VALUES ('x', 'stdout:', 'not json')")

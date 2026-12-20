@@ -154,6 +154,12 @@ spec:
             {{- if .Values.status.proxy }}
             - {name: CINIM_STATUS_PROXY, value: {{ .Values.status.proxy | quote }}}
             {{- end }}
+            {{- if .Values.auditExport.fileVolume }}
+            - {name: CINIM_AUDIT_FILE_DIR, value: /var/lib/cinim-audit}
+            {{- end }}
+            {{- if .Values.auditExport.tlsSecret }}
+            - {name: CINIM_AUDIT_TLS_DIR, value: /etc/cinim-audit-tls}
+            {{- end }}
             {{- if .Values.auth.enabled }}
             # IAM-003: without a token or CINIM_AUTH=on the API is open
             - {name: CINIM_AUTH, value: "on"}
@@ -212,6 +218,12 @@ spec:
             {{- end }}
             {{- if and .Values.secrets.newKeyService.url .Values.secrets.newKeyService.tlsSecret }}
             - {name: newkeyservice-tls, mountPath: /etc/cinim-newkeyservice, readOnly: true}
+            {{- end }}
+            {{- if .Values.auditExport.fileVolume }}
+            - {name: audit-files, mountPath: /var/lib/cinim-audit}
+            {{- end }}
+            {{- if .Values.auditExport.tlsSecret }}
+            - {name: audit-tls, mountPath: /etc/cinim-audit-tls, readOnly: true}
             {{- end }}
             - {name: tmp, mountPath: /tmp}
           # ready: the database answers (/readyz; not ready leaves the Pod out of the Service and does not restart it). Alive: none of the threads that take the log, the reports and the
@@ -288,6 +300,16 @@ spec:
         - name: newkeyservice-tls
           secret:
             secretName: {{ .Values.secrets.newKeyService.tlsSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.auditExport.fileVolume }}
+        - name: audit-files
+          {{- toYaml .Values.auditExport.fileVolume | nindent 10 }}
+        {{- end }}
+        {{- if .Values.auditExport.tlsSecret }}
+        - name: audit-tls
+          secret:
+            secretName: {{ .Values.auditExport.tlsSecret }}
             defaultMode: 0440
         {{- end }}
         - name: tmp

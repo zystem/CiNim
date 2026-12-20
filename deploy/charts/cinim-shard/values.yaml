@@ -206,6 +206,16 @@ auth:
 webhooks:
   allowedHosts: ""
 
+# The export of the audit (docs/audit-export.md): what some kinds of sinks need of the pod.
+auditExport:
+  # The volume of the file sinks (`file:NAME`): any pod volume source, written as the YAML of a volume without its name, for example `emptyDir: {sizeLimit: 1Gi}` or
+  # `persistentVolumeClaim: {claimName: audit}` that a collector reads too. The core turns the files over by size (the image has no logrotate), so the volume holds
+  # (the number of files kept + 1) times their size at most. Empty: a file sink is refused.
+  fileVolume: {}
+  # A Secret whose files are the CA and the client certificate of the TLS sinks (`syslog+tls://`); a sink names them (`ca_file`, `cert_file`, `key_file`). Empty: a TLS sink
+  # trusts what the image trusts (nothing: the image is FROM scratch) and presents no client certificate.
+  tlsSecret: ""
+
 status:
   uiUrl: ""
   apiUrls: ""

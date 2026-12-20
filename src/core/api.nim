@@ -808,7 +808,7 @@ proc serveAuditExport(uri: string; qpos: int): bool =
 
 proc serveAuditSinks(path: string; who: Principal): bool =
   ## path == "/api/v1/audit/sinks" or path.startsWith("/api/v1/audit/sinks/")
-  # D-97: where the audit log is sent. GET the sinks (audit.read); PUT /sinks/{name} {"url": ..., "token_env"?, "enabled"?, "from_start"?} and DELETE /sinks/{name} (audit.export)
+  # D-97: where the audit log is sent. GET the sinks (audit.read); PUT /sinks/{name} {"url": ..., "enabled"?, "from_start"?, and the options of the kind: docs/audit-export.md} and DELETE /sinks/{name} (audit.export)
   var sc = newRq(coreRef.rqliteUrl)
   let sname = if path.len > "/api/v1/audit/sinks/".len: path["/api/v1/audit/sinks/".len .. ^1] else: ""
   if sname.len == 0:
@@ -826,7 +826,10 @@ proc serveAuditSinks(path: string; who: Principal): bool =
       return true
     sc.putSink(ps.sink, sj{"from_start"}.getBool(false))
     sc.record(getTime().toUnix(), actorOf(who), "audit.sink", sname, "ok", ps.sink.url)
-    jsonOk(Http200, %*{"name": sname, "url": ps.sink.url, "enabled": ps.sink.enabled})
+    var answer = %*{"name": sname, "url": ps.sink.url, "kind": sinkKind(ps.sink.url), "enabled": ps.sink.enabled}
+    for k, v in ps.sink.optionsJson.pairs: answer[k] = v
+    if sinkKind(ps.sink.url) == "syslog-udp": answer["warning"] = %udpWarning          # D-97: UDP gives no guarantee, and the answer says so
+    jsonOk(Http200, answer)
   elif getMethod() == "DELETE":
     if not sc.deleteSink(sname):
       problem(Http404, "not_found", "no such sink")
