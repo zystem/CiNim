@@ -74,17 +74,40 @@ A run under a **legal hold** (its own, its group's or its organisation's, [artif
 
 The store of an organisation for the history is the one it chose for the purpose `history` (`PUT /api/v1/organizations/{slug}/storage`), else the default store of the storage module.
 
+## Running an archived run again
+
+The rows of an archived run are gone and the database refuses to reopen it, so `:retry` cannot run its failed steps again in the same run. `POST /api/v1/runs/{id}:retry` of a run that was archived and ended `FAILED`, `INFRASTRUCTURE_ERROR` or `TIMED_OUT` makes **a new run** instead (`core/rerun.nim`), from the archive after it has been checked as above, and answers `201`:
+
+```json
+{"id": "<the new run>", "retry_of": "<the old run>", "state": "QUEUED", "reused_steps": [0, 2], "retried_steps": [1]}
+```
+
+* The new run has the script, the parameters, the source (repository, commit, path, ref), the project, the profile and the `trusted` flag of the old one. The person who retries is its actor. It asks for **no new approval** (the old run was approved, and the content is the same). It is not owned by the trigger of the old run (`trigger_id` is empty, so a rule of the trigger does not stop it), and its status goes to the pull request like any run from a repository. `retry_of` names the old run: `GET /api/v1/runs/{id}` and the page of the run show it.
+* A step that **succeeded** is taken as it was: its row and its attempts (so its log is read from the stream the attempt names) and its record in the journal, which the new run replays. A step that failed, was lost, timed out or was cancelled has no row and no record, so the script's call of it goes to the host and it runs again. Of the other records only `params`, `now`, `random`, `sleep` and `trigger` are taken; `retry`, `par_cancel`, `lock`, `unlock`, `verify` and `registry` are not (they belong to the old run, or are asked again). The chain of hashes of the new journal is made again from its first record.
+* **The files of the earlier steps are not in the new run**: it has a volume of its own. If a step that succeeded declares artifacts, or has an artifact in the store, the retry is refused (`409 artifacts_not_carried`) until the second confirmation that the owner's rule asks for is built.
+* One retry of a run at a time: while a run with `retry_of` = the old run has not ended, another retry is `409 already_retrying`. The check is in the statement that makes the run, so two calls at once make one run.
+* The archive stays as it was. The old run is not changed, and the new one is a run of its own that the term of keeping counts from its own end.
+
+| Answer | Meaning | What to do |
+|---|---|---|
+| `409 run_not_retryable` | The run did not end `FAILED`, `INFRASTRUCTURE_ERROR` or `TIMED_OUT` | Start a new run |
+| `409 nothing_to_retry` | No step failed: the script itself ended the run | Start a new run |
+| `409 archive_unreadable` | The archive is damaged, cannot be read, or has no script (the text is the problem of "Reading the archive") | Mend the store; see the table above |
+| `409 artifacts_not_carried` | A step that succeeded left files | Start a new run |
+| `409 already_retrying` | A retry of this run has not ended | Wait for it |
+| `429 queue_full` | The organisation has too many runs that have not ended | Try again later |
+
 ## What to do
 
 * **`cinim_archive_overdue_runs` is above 0 for an hour.** Look at the log of the core for `core: history:` lines. If the store is the reason: `GET /api/v1/stores`, then the store itself (blobgate's `:check` of the store). If the log says runs were "not exported (their journal does not check)", `cinim_archive_chain_broken_total` rises: the rows of those runs are the evidence; do not delete them by hand.
 * **The database is big.** The rows of runs older than `archive_after_days` should be gone: check `cinim_archive_overdue_runs`. The file of rqlite does not shrink after a deletion by itself: SQLite reuses the free pages for new rows, so the file stops growing when the load is steady. The chart runs an automatic `VACUUM` once a day (`rqlite.extraArgs`: `-auto-vacuum-int=24h`), which gives the space back (a database of 308 MB with 90 % deleted went to 31 MB in 0.09 s on a scratch node, with the worst write at 0.77 s; `docs/database.md` section 9). `cinim_rqlite_db_freelist_pages` and `cinim_rqlite_auto_vacuums_total` show it; a `VACUUM` blocks writes while it runs, so on a big database look at the time it took before shortening the interval.
-* **A retry of an old run says `run_archived`.** Start a new run. A new run that refers to the old one is not built.
+* **A retry of an old run says `artifacts_not_carried`, `archive_unreadable` or `nothing_to_retry`.** See "Running an archived run again": the first means the steps that succeeded left files that a new run does not have (start a new run), the second that the archive is damaged or its script is gone, the third that no step failed.
 
 ## What is not built
 
 * The UI shows what the API answers; there is no page for the terms and no button to confirm a shorter term.
 * The alert rules are in the chart but off (`metrics.alerts.enabled`; the CRDs of your monitoring operator must exist).
-* A retry of an archived run as a new run that refers to the old one.
+* The second confirmation for a retry of an archived run whose earlier steps left files, the rule of results that a changed step makes stale, and the pairing of groups with the same branch names (`docs/parallel.md` section 11). A run that is not archived and whose volume is gone still says `volume_gone`.
 * The archive of the audit, of the outbox and of the log (they have their own terms).
 * The objects are not signed and not encrypted by the core: the store's own settings apply.
 * Rows that arrive later than 3 days after the pointer was published (a very late drain) are deleted with the run at its term, not before.
