@@ -7,7 +7,7 @@
 import std/[json, strutils, locks]
 import crunchy
 import ../common/rqlite
-import apiauth, loginthrottle
+import apiauth, loginthrottle, auditexport
 
 const
   auditRetention* = 90 * 86400'i64
@@ -106,8 +106,11 @@ proc record*(c: var RqClient; now: int64; actor, action, target, outcome: string
       let canonical = eventCanonical(now * 1000, "", clip(actor, 100), clip(action, 60), clip(target, 200), outcome, clip(detail, maxDetail), clip(before, maxChange), clip(after, maxChange), "")
       let h = chainHash(headHash, seq, canonical)
       try:
+        # the event and its row of the outbox (the topic `audit_export`, docs/database.md 5.7) are one transaction: a kill between the two leaves both or neither
+        let line = eventJson(seq, now, clip(actor, 100), clip(action, 60), clip(target, 200), outcome, clip(detail, maxDetail), before.len > 0 or after.len > 0)
         discard c.execute(%*[["INSERT INTO audit_events (seq, at, tenant_id, actor, action, resource, outcome, detail, before, after, ip, prev_hash, hash) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, ?)",
-                              seq, now * 1000, clip(actor, 100), clip(action, 60), clip(target, 200), outcome, clip(detail, maxDetail), clip(before, maxChange), clip(after, maxChange), headHash, h]])
+                              seq, now * 1000, clip(actor, 100), clip(action, 60), clip(target, 200), outcome, clip(detail, maxDetail), clip(before, maxChange), clip(after, maxChange), headHash, h],
+                             ["INSERT INTO outbox (tenant_id, topic, key, payload, created_at) VALUES ('', 'audit_export', ?, ?, ?)", h, line, now * 1000]], transaction = true)
         headSeq = seq
         headHash = h
       except CatchableError:

@@ -83,11 +83,12 @@ suite "D-96 syncStatuses":
     test "a project that tells nobody tells nobody":
       let id = mk()
       check syncStatuses(url, getTime().toUnix()) == 0 and sentCount() == 0
-      check c.query(%*[["SELECT status_sent FROM runs WHERE id = ?", id]])["results"][0]["values"][0][0].getStr == ""
+      let row = c.query(%*[["SELECT sent_at > 0, last_error FROM outbox WHERE topic = 'pr_status' AND key = ?", id]])["results"][0]["values"][0]
+      check row[0].getInt == 1 and row[1].getStr == "the project tells nobody"          # the row is done, with the reason, and nothing went out
     test "GitHub: each new state is told once, with the token of the secret, the context of the pipeline and the commit":
       check c.putSecret(kek, org, "GH_TOKEN", "ghp-secret", now, app).ok
       check c.setStatusTarget(app, %*{"provider": "github", "repository": "o/r", "secret": "GH_TOKEN", "api_url": "http://127.0.0.1:24877"}) == ""
-      discard c.execute(%*[["UPDATE runs SET status_sent = state WHERE group_id = ?", app]])           # the runs of the earlier tests are told already
+      discard c.execute(%*[["UPDATE outbox SET sent_at = 1 WHERE topic = 'pr_status' AND sent_at = 0 AND key IN (SELECT id FROM runs WHERE group_id = ?)", app]])           # the runs of the earlier tests are told already
       let id = mk()
       withLock seenLock: seen.setLen 0
       putEnv("CINIM_UI_URL", "https://ci.example/ui/")
@@ -117,11 +118,12 @@ suite "D-96 syncStatuses":
       answer = 201
       check syncStatuses(url, getTime().toUnix()) == 0 and sentCount() == tried                       # too soon
       check syncStatuses(url, getTime().toUnix() + 61) >= 1
-      check c.query(%*[["SELECT status_sent FROM runs WHERE id = ?", id]])["results"][0]["values"][0][0].getStr == "FAILED"
+      let row = c.query(%*[["SELECT sent_at > 0, last_error, attempts FROM outbox WHERE topic = 'pr_status' AND key = ?", id]])["results"][0]["values"][0]
+      check row[0].getInt == 1 and row[1].getStr == "" and row[2].getInt == 2          # the refusal was counted, the second try took it
     test "GitLab: the token goes in PRIVATE-TOKEN and the state in the query":
       check c.putSecret(kek, org, "GL_TOKEN", "glpat-secret", now, app).ok
       check c.setStatusTarget(app, %*{"provider": "gitlab", "repository": "g/sub/r", "secret": "GL_TOKEN", "api_url": "http://127.0.0.1:24877"}) == ""
-      discard c.execute(%*[["UPDATE runs SET status_sent = state WHERE group_id = ?", app]])
+      discard c.execute(%*[["UPDATE outbox SET sent_at = 1 WHERE topic = 'pr_status' AND sent_at = 0 AND key IN (SELECT id FROM runs WHERE group_id = ?)", app]])
       let id = mk()
       setState(id, "RUNNING")
       withLock seenLock: seen.setLen 0
@@ -129,7 +131,7 @@ suite "D-96 syncStatuses":
       withLock seenLock: check seen[0].startsWith("POST /projects/g%2Fsub%2Fr/statuses/" & sha & "?state=running&name=cinim%2F.ci%2Fpipeline.lua") and " glpat-secret " in seen[0]
     test "a missing secret tells nothing; a cleared target stops the telling":
       check c.setStatusTarget(app, %*{"provider": "github", "repository": "o/r", "secret": "NOPE", "api_url": "http://127.0.0.1:24877"}) == ""
-      discard c.execute(%*[["UPDATE runs SET status_sent = state WHERE group_id = ?", app]])
+      discard c.execute(%*[["UPDATE outbox SET sent_at = 1 WHERE topic = 'pr_status' AND sent_at = 0 AND key IN (SELECT id FROM runs WHERE group_id = ?)", app]])
       let id = mk()
       let before = sentCount()
       check syncStatuses(url, getTime().toUnix()) == 0 and sentCount() == before

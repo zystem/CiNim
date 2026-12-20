@@ -14,7 +14,7 @@
 ## counted, the size of the database, the snapshots and their duration, the elections. `--prefill-runs N` first writes N finished runs with their steps, attempts and journal (the history of a
 ## week), so that the claim and the lease are measured on tables of that size.
 import std/[json, os, strutils, times, atomics, algorithm, options, httpclient, monotimes, math, parseopt, sequtils]
-import common/[rqlite, ctrlauth, shimstate, ids, clock]
+import common/[rqlite, ctrlauth, shimstate, ids, clock, scriptsource]
 import core/[schema, scheduler, loggate, logcircuit, shimrecord, rqmonitor]
 import ../../tests/support/rqcluster
 
@@ -40,6 +40,7 @@ type
     pollMs: int
     warmup: float
     micro: bool
+    sourceRuns: bool         ## `--source-runs`: the runs come from a repository, as the runs of a project that tells a pull request do (a row of the outbox is written at each move of the state, docs/database.md 5.7)
 
 var
   cfg: Config
@@ -106,7 +107,7 @@ proc conductor(w: int) {.thread.} =
       waits[w].add max(0.0, epochTime() - startedAt - got.arrival)
       var run = ""
       var good = true
-      timed(w, opCreate): run = co.createRun("return 'load " & $got.id & "'", "t1", profiles[orgIndex])
+      timed(w, opCreate): run = co.createRun("return 'load " & $got.id & "'", "t1", profiles[orgIndex], source = (if cfg.sourceRuns: Source(repository: "https://example.test/load.git", commit: "c".repeat(40), path: ".ci/pipeline.lua", refName: "main") else: Source()))
       if run.len == 0:
         discard runsFailed.fetchAdd 1
         continue
@@ -332,6 +333,7 @@ proc main() =
     of "step-ms": cfg.stepMs = parseFloat(val)
     of "prefill-runs": cfg.prefill = parseInt(val)
     of "micro": cfg.micro = true
+    of "source-runs": cfg.sourceRuns = true
     of "url": cfg.url = val
     of "json": cfg.json = val
     else: quit "unknown option --" & key, 2

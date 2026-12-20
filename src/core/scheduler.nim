@@ -12,7 +12,7 @@ import protobuf_serialization/files/type_generator
 import common/[rqlite, states, shimstate, memstats, ctrlauth, luaapi, conductorplan, stepenv, scriptsource, bytestr]
 import ctrlpresence, logwindow, keptpods, stepsecrets, registries, deployprofiles, projectpolicy, runparams, objectstore, runstorage, ctrlconfig
 import std/options
-import groups, apiauth, approvals, audit, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, schemav3, hubmetrics, bundles, shimmem, archive, rqmonitor, restoredrill
+import groups, apiauth, approvals, audit, outbox, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, schemav3, hubmetrics, bundles, shimmem, archive, rqmonitor, restoredrill
 
 import ../../build/nimproto/protos     # the types of the messages, made once by tools/proto/nim_flatten.sh (the macro import_proto3 took 7 s in every compile)
 export protos
@@ -769,7 +769,9 @@ proc watchdogPass*(c: var RqClient; profileId: string; coreStartedAt: int64) =
   ## unknown outcome and is not restarted); the Pod itself is removed by the CancelStep that the next controller poll
   ## brings back, because the step is no longer wanted.
   let now = getTime().toUnix()
-  if now mod 60 < 6: audit.prune(c, now)          # about once a minute: the audit keeps 90 days (core/audit.nim)
+  if now mod 60 < 6:                              # about once a minute: the audit keeps 90 days (core/audit.nim), the outbox its terms (core/outbox.nim)
+    audit.prune(c, now)
+    discard pruneOutbox(c, now)
   c.settle(now)       # locks of jobs: what a run that has ended held is let go, and the lists are looked at (core/joblocks.nim)
   # the profile of a step is that of its run's organisation (SHD-007): its liveness_timeout and retry policy
   let r = c.query(%*[["SELECT s.run_id, s.ordinal, s.attempt, s.state, s.claimed_at / 1000, COALESCE(r.profile_id, '') " &

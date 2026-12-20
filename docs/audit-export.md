@@ -1,7 +1,9 @@
 # Sending the audit log to other systems (D-97)
 
 The audit log of the shard (`audit_events`, a chain of hashes, kept 90 days; who did what to whom and how it ended) can go to the systems that watch it. Three ways, all driven by the **cursor** of each sink: the core
-sends what is newer than the last event the receiver took, so an event is delivered at least once and in order.
+sends what is newer than the last event the receiver took, so an event is delivered at least once and in order. Every event is written also as one row of the outbox (topic `audit_export`,
+`docs/database.md` 5.7) in the transaction of the event, and a sink's cursor is the **id of such a row**; the rows are kept for 7 days and never deleted before the slowest enabled sink has
+passed them. A sink that is on and does not answer therefore holds the rows (look at `last_error` and `last_ok_at` in the list of sinks).
 
 | Way | How |
 |---|---|
@@ -9,7 +11,7 @@ sends what is newer than the last event the receiver took, so an event is delive
 | HTTP | `PUT /api/v1/audit/sinks/siem {"url": "https://siem.example/in", "token_env": "CINIM_AUDIT_TOKEN_SIEM"}`: lines of JSON, `Content-Type: application/x-ndjson`, `Authorization: Bearer <the variable>`. The variable is set on the core from a Secret of Kubernetes; its name must begin `CINIM_AUDIT_TOKEN_`. |
 | fetch | `GET /api/v1/audit/export?after=<id>&limit=500`: the same lines, the oldest first; the id of the last is in `X-Audit-Last-Id`. |
 
-A new sink starts at the newest event; `"from_start": true` sends everything that is kept. `GET /api/v1/audit/sinks` shows each sink, its cursor, when it last succeeded and the last error.
+A new sink starts at the newest event; `"from_start": true` sends everything the outbox still holds (at least the last 7 days, and what a slower sink has not passed yet; the audit itself keeps 90 days, and `GET /api/v1/audit/export` reads those). `GET /api/v1/audit/sinks` shows each sink, its cursor, when it last succeeded and the last error.
 `PUT` and `DELETE` need `audit.export` (the shard\'s administrators), `GET` needs `audit.read`.
 
 One event:
