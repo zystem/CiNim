@@ -4,10 +4,10 @@
 
 import std/[json, times, strutils]
 import ../common/[rqlite, ctrlauth, ids, clock]
-import ./[migrate, schemav1, schemav2, schemav3, schemav4, schemav5, schemav6]
+import ./[migrate, schemav1, schemav2, schemav3, schemav4, schemav5, schemav6, schemav7]
 export ids.shardId, ids.newId, migrate
 
-let migrations*: seq[Migration] = migrationsV1 & @[v2, v3, v4, v5, v6]
+let migrations*: seq[Migration] = migrationsV1 & @[v2, v3, v4, v5, v6, v7]
   ## every step of the schema in its order: schema v1 (`core/schemav1.nim`), then the numbered steps that follow it
 
 proc migrate*(c: var RqClient) =
@@ -110,6 +110,8 @@ proc deleteOrganization*(c: var RqClient; slug: string) =
     discard c.execute(%*[["DELETE FROM org_storage WHERE tenant_id = ?", o.id]])
     discard c.execute(%*[["DELETE FROM artifacts WHERE tenant_id = ?", o.id]])      # the objects stay in the store until a sweeper removes them (not built)
     discard c.execute(%*[["DELETE FROM org_keys WHERE tenant_id = ?", o.id]])
+    # the access of the organisation (docs/database.md 12.4 M6): bindings and tokens at its scope, and the identity of its controller; the rows of the shard have no tenant and stay
+    discard c.execute(%*[["DELETE FROM role_bindings WHERE tenant_id = ?", o.id], ["DELETE FROM api_tokens WHERE tenant_id = ?", o.id], ["DELETE FROM controller_credentials WHERE tenant_id = ?", o.id]])
   discard c.execute(%*[["DELETE FROM organizations WHERE slug = ?", slug]])
 
 # ------------------------------------------------------------------ execution profile of an organisation (SHD-007)
