@@ -91,6 +91,8 @@ type
   ProfileRow = object
     name, account, namespace, description: string
     hasToken: bool
+  TermRow = object
+    key, title, shard, own, effective, ownValue: string       ## one of the two terms of keeping runs (docs/archive.md): the texts of the table, and the number the form starts with
   DirRow = object
     name, url, warnings, lastSync: string
     priority: int
@@ -378,6 +380,10 @@ proc renderSettings(base, org, path, here, defaultRef, statusText, cacheText: st
 proc renderDeployProfiles(base, org, here: string; profiles: seq[ProfileRow]; canWrite: bool): string =
   let loggedIn = true
   compileTemplateFile("deployprofiles.nimja", templateDir)
+
+proc renderRetention(base, org, here: string; terms: seq[TermRow]; canWrite: bool; ask: bool; askText, askArchive, askRetention: string): string =
+  let loggedIn = true
+  compileTemplateFile("retention.nimja", templateDir)
 
 proc renderLdap(base, org, here: string; dirs: seq[DirRow]; maps: seq[MapRow]; accounts: seq[AccountRow]; roleNames: seq[string]; canMap, canWrite: bool): string =
   let loggedIn = true
@@ -1034,6 +1040,43 @@ proc deployProfilesAction(cfg: UiConfig; api: CoreApi; req: UiRequest; token, sl
     return afterAction(cfg, api, token, r, back, "The profile was not removed", "remove the deploy profile " & rest[0], "DELETE", base & "/" & rest[0])
   messagePage(cfg, 404, true, "Not found", "There is no such page.", "", cfg.base & "/orgs", "Organisations")
 
+func daysText(days: int64; zero: string): string =
+  if days <= 0: zero elif days == 1: "1 day" else: $days & " days"
+
+proc retentionPage(cfg: UiConfig; api: CoreApi; token, slug: string; ask = false; askText = ""; askArchive = ""; askRetention = ""): UiResponse =
+  ## docs/archive.md, "The terms of keeping": the terms of the shard, the organisation's own and the ones in force; a form for whoever holds retention.write.
+  ## `ask` is the page that follows a refusal `confirmation_required`: the core's words, and a form that sends the same terms again with "confirm".
+  let base = "/api/v1/organizations/" & slug & "/retention"
+  let r = api.get(token, base)
+  if r.status != asOk: return explained(cfg, api, token, r, "the terms of keeping the runs of " & slug, "GET", base)
+  var rows: seq[TermRow]
+  for (key, title, zeroShard) in [("archive_after_days", "Archive after (days from the end of a run)", "never"), ("run_retention_days", "Delete after (days from the end of a run)", "kept for ever")]:
+    let shard = r.body{"shard"}{key}.getBiggestInt(0)
+    let own = r.body{"own"}{key}.getBiggestInt(0)
+    rows.add TermRow(key: key, title: title, shard: daysText(shard, zeroShard), own: daysText(own, "not set (the shard's term)"),
+                     effective: daysText(r.body{"effective"}{key}.getBiggestInt(0), zeroShard), ownValue: $own)
+  let st = if ask: 409 else: 200
+  page(st, renderRetention(cfg.base, slug, cfg.base & "/orgs/" & slug & "/retention", rows, can("retention.write", slug, ""), ask, askText, askArchive, askRetention))
+
+proc retentionAction(cfg: UiConfig; api: CoreApi; req: UiRequest; token, slug: string; rest: seq[string]): UiResponse =
+  let base = "/api/v1/organizations/" & slug & "/retention"
+  let back = cfg.base & "/orgs/" & slug & "/retention"
+  if rest != @["save"]: return messagePage(cfg, 404, true, "Not found", "There is no such page.", "", cfg.base & "/orgs", "Organisations")
+  let f = req.form
+  var body = newJObject()
+  for key in ["archive_after_days", "run_retention_days"]:
+    let v = f.getOrDefault(key).strip
+    if v.len == 0: continue                                    # a field that is left out keeps its value
+    if not isNumber(v, 5) or parseInt(v) > 36500:
+      return messagePage(cfg, 400, true, "Not saved", "Give whole days from 0 to 36500 (0 is the term of the shard), or leave the field empty to keep it.", "", back, "Back")
+    body[key] = %parseInt(v)
+  if body.len == 0: return messagePage(cfg, 400, true, "Not saved", "Give at least one term.", "", back, "Back")
+  if f.getOrDefault("confirm") == "1": body["confirm"] = %true
+  let r = api.send("PUT", token, base, $body)
+  if r.status == asRefused and r.problem == "confirmation_required":
+    return retentionPage(cfg, api, token, slug, true, r.message, f.getOrDefault("archive_after_days").strip, f.getOrDefault("run_retention_days").strip)
+  afterAction(cfg, api, token, r, back, "The terms were not saved", "set the terms of keeping the runs of " & slug, "PUT", base)
+
 proc ldapPage(cfg: UiConfig; api: CoreApi; token, slug: string): UiResponse =
   let base = "/api/v1/organizations/" & slug & "/ldap"
   let r = api.get(token, base)
@@ -1239,7 +1282,7 @@ proc pages(cfg: UiConfig; api: CoreApi; req: UiRequest; token, path: string; que
     return runAction(cfg, api, req, token, parts[1], parts[2])
   if req.meth == "POST":
     # the forms of the access pages: a POST from this host, then the thing is asked of the core with the token of the user
-    let isAccessPost = parts == @["new-role"] or (parts.len in [2, 3] and parts[0] == "roles") or (parts.len >= 3 and parts[0] == "orgs" and (parts[2] == "ldap" or parts[2] == "registries" or parts[2] == "deploy-profiles" or parts[2] == "teams" or "members" in parts or "settings" in parts))
+    let isAccessPost = parts == @["new-role"] or (parts.len in [2, 3] and parts[0] == "roles") or (parts.len >= 3 and parts[0] == "orgs" and (parts[2] == "ldap" or parts[2] == "registries" or parts[2] == "deploy-profiles" or parts[2] == "retention" or parts[2] == "teams" or "members" in parts or "settings" in parts))
     if isAccessPost:
       if not sameOrigin(req): return messagePage(cfg, 403, true, "Refused", "The form was not sent from this site.")
       if parts == @["new-role"]: return saveRole(cfg, api, req, token, "")
@@ -1248,6 +1291,7 @@ proc pages(cfg: UiConfig; api: CoreApi; req: UiRequest; token, path: string; que
       if parts.len >= 4 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "ldap": return ldapAction(cfg, api, req, token, parts[1], parts[3 .. ^1])
       if parts.len >= 4 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "registries": return registriesAction(cfg, api, req, token, parts[1], parts[3 .. ^1])
       if parts.len >= 4 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "deploy-profiles": return deployProfilesAction(cfg, api, req, token, parts[1], parts[3 .. ^1])
+      if parts.len >= 4 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "retention": return retentionAction(cfg, api, req, token, parts[1], parts[3 .. ^1])
       if parts.len >= 6 and parts[^2] == "settings":
         let t = targetOf(parts, parts.len - 2)
         if t.ok and t.kind.len > 0: return settingsAction(cfg, api, req, token, t, parts[^1])
@@ -1272,6 +1316,7 @@ proc pages(cfg: UiConfig; api: CoreApi; req: UiRequest; token, path: string; que
   if parts.len == 3 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "teams": return teamsPage(cfg, api, token, parts[1])
   if parts.len == 3 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "registries": return registriesPage(cfg, api, token, parts[1])
   if parts.len == 3 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "deploy-profiles": return deployProfilesPage(cfg, api, token, parts[1])
+  if parts.len == 3 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "retention": return retentionPage(cfg, api, token, parts[1])
   if parts.len == 3 and parts[0] == "orgs" and isSlug(parts[1]) and parts[2] == "projects": return projectsPage(cfg, api, token, parts[1])
   if parts.len >= 5 and parts[0] == "orgs" and parts[^1] == "settings":
     let t = targetOf(parts, parts.len - 1)

@@ -49,6 +49,8 @@ The steps come from the object. The log of a step is read through the stream nam
 
 An organisation may **shorten** both terms and never lengthen them. A value of `0` is the value of the shard. `archive_after_days` cannot be more than `run_retention_days`.
 
+The UI has the same on the page `/ui/orgs/<slug>/retention` ([ui.md](ui.md)), with the confirmation as a page of its own.
+
 ```
 GET /api/v1/organizations/{slug}/retention
 PUT /api/v1/organizations/{slug}/retention   {"archive_after_days": 3, "run_retention_days": 30, "confirm": true}

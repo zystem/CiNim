@@ -1,0 +1,20 @@
+{% extends "layout.nimja" %}
+{% block title %}Retention - CiNim{% endblock %}
+{% block content %}<h1>Terms of keeping runs: {{ h(org) }}</h1>
+<p><a href="{{ h(base) }}/orgs">Organisations</a> - <a href="{{ h(base) }}/orgs/{{ h(org) }}/projects">Groups and projects</a> - <a href="{{ h(base) }}/orgs/{{ h(org) }}/members">Members</a> - <a href="{{ h(base) }}/orgs/{{ h(org) }}/runs">Runs</a></p>
+<p class="detail">A run is written to the store and its rows are deleted after the first term; the row of the run and its archive are deleted after the second. A run under a legal hold is never deleted. The organisation may <b>shorten</b> both terms and never lengthen them: <code>0</code> is the term of the shard. <b>A shorter term acts on the old runs too, and deleting cannot be undone.</b></p>
+{% if ask %}<div class="warning"><h2>This deletes runs for good</h2>
+<p>{{ h(askText) }}</p>
+{% if canWrite %}<form method="post" action="{{ h(here) }}/save" class="stack">
+<input type="hidden" name="archive_after_days" value="{{ h(askArchive) }}">
+<input type="hidden" name="run_retention_days" value="{{ h(askRetention) }}">
+<input type="hidden" name="confirm" value="1">
+<div class="actions"><button type="submit">Delete the runs and set the terms</button> <a href="{{ h(here) }}">Cancel</a></div></form>{% endif %}</div>{% endif %}
+<table><thead><tr><th>Term</th><th>Shard</th><th>This organisation</th><th>In force</th></tr></thead><tbody>
+{% for t in terms %}<tr id="term-{{ h(t.key) }}"><td>{{ h(t.title) }}</td><td>{{ h(t.shard) }}</td><td>{{ h(t.own) }}</td><td>{{ h(t.effective) }}</td></tr>
+{% endfor %}</tbody></table>
+{% if canWrite and not ask %}<h2>Change the terms</h2>
+<form method="post" action="{{ h(here) }}/save" class="stack">
+{% for t in terms %}<label>{{ h(t.title) }} <input type="number" name="{{ h(t.key) }}" min="0" max="36500" value="{{ h(t.ownValue) }}"></label>
+{% endfor %}<div class="actions"><button type="submit">Save</button></div></form>
+<p class="detail">A change that would delete runs the terms in force keep is not made at once: the next page says how many runs and archives it would delete and asks to confirm.</p>{% else %}{% if not canWrite %}<p class="detail">Changing the terms needs the permission <code>retention.write</code>.</p>{% endif %}{% endif %}{% endblock %}
