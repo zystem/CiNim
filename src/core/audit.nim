@@ -39,7 +39,7 @@ initLock(chainLock)
 proc chainHash*(prevHash: string; seq: int64; canonical: string): string =
   toHex(sha256(prevHash & "\n" & $seq & "\n" & canonical)).toLowerAscii
 
-func eventCanonical(at: int64; tenant, actor, action, resource, outcome, detail, before, after, ip: string): string =
+func eventCanonical*(at: int64; tenant, actor, action, resource, outcome, detail, before, after, ip: string): string =
   ## the text a hash of the chain is made over: the fields of a record, in this order (docs/database.md, section 5.8)
   $(%*{"at": at, "tenant_id": tenant, "actor": actor, "action": action, "resource": resource, "outcome": outcome, "detail": detail, "before": before, "after": after, "ip": ip})
 
@@ -141,6 +141,9 @@ proc list*(c: var RqClient; limit: int; actor = ""; action = ""; target = ""): J
       result.add e
 
 proc prune*(c: var RqClient; now: int64) =
+  ## Deletes the events older than the term. It reads first and writes only when there is something to delete: a write that deletes nothing is still an entry of the Raft log (and this is asked every minute).
+  let due = c.query(%*[["SELECT EXISTS (SELECT 1 FROM audit_events WHERE at < ?)", (now - auditRetention) * 1000]])["results"][0]{"values"}
+  if due == nil or due.len == 0 or due[0][0].getInt == 0: return
   discard c.execute(%*[["DELETE FROM audit_events WHERE at < ?", (now - auditRetention) * 1000]])
 
 func loginBlocked*(nameFailures, allFailures: int): bool =

@@ -6,7 +6,7 @@
 import std/[times, os, strutils, posix, atomics, uri]
 import common/[rqlite, ctrlauth]
 import health
-import coreepoch, ldapauth, apiauth, archive, restoredrill, artifactsweep, cachestore, objectstore, schema, scheduler, triggers, artifactingest, api, logcollector, logcircuit, loggate, routerclient, orgrules, streamhub, vaultsetup, secretvault, kekprovider, certwatch
+import coreepoch, ldapauth, apiauth, archive, auditarchive, restoredrill, artifactsweep, cachestore, objectstore, schema, scheduler, triggers, artifactingest, api, logcollector, logcircuit, loggate, routerclient, orgrules, streamhub, vaultsetup, secretvault, kekprovider, certwatch
 
 if paramCount() >= 1 and paramStr(1) == "admin-password-reset":
   # `kubectl -n <ns> exec deploy/cinim-core -- /core admin-password-reset`: a new password and a new token for the user `admin` (IAM-001, D-50), written as the line
@@ -164,6 +164,11 @@ proc runWatchdog(a: tuple[rqliteUrl, profileId, certs: string, startedAt: int64]
           if hr.exported + hr.broken + hr.failed + hr.runsDeleted + hr.rowsDeleted + hr.bundlesDeleted > 0:
             echo "core: history: ", hr.exported, " runs exported, ", hr.broken, " not exported (their journal does not check), ", hr.failed, " left for the next pass, ", hr.rowsDeleted, " rows and ",
                  hr.runsDeleted, " runs deleted (", hr.archivesDeleted, " archives), ", hr.bundlesDeleted, " bundles"
+          if storesReady():
+            # docs/database.md, 5.8: the events of the audit a week short of their term are written to the store of the purpose audit as segments of the chain (core/auditarchive.nim)
+            let ar = c.archiveAudit(newStoreSet(), getTime().toUnix())
+            if ar.written + ar.failed + ar.broken > 0:
+              echo "core: audit archive: ", ar.written, " segments written, ", ar.failed, " not taken by the store (left for the next pass), ", ar.broken, " not written (their chain does not check)"
       except Exception as e: stderr.writeLine "core: watchdog: " & $e.name & ": " & e.msg & "\n" & e.getStackTrace()
       for _ in 0 ..< 50:
         if stopServers.load: break
