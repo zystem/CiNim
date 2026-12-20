@@ -9,7 +9,7 @@
 import std/[json, os, strutils, uri, times, atomics, tables, httpclient, options, sets]
 import ../common/httpsrv
 import ../common/scriptsource
-import archive, rerun, oidc, mfa, webauthn, vcsapprove, accesscode, auditexport, prstatus, webhooks, approvals, teams, ldapauth, registries, deployprofiles, projectpolicy, audit, joblocks, orgvars, pwcheck, runlist, runrequest, runstorage, scheduler, loggate, logcircuit, retrypolicy, schema, orgrules, routerclient, kubeapi, orgprovision, orgreconcile, logwindow, keptpods, apiauth, stepsecrets, secretvault, vaultsetup, runparams, triggers, objectstore, groups, holds, cachestore, varaudit, preflight
+import archive, rerun, auditarchive, oidc, mfa, webauthn, vcsapprove, accesscode, auditexport, prstatus, webhooks, approvals, teams, ldapauth, registries, deployprofiles, projectpolicy, audit, joblocks, orgvars, pwcheck, runlist, runrequest, runstorage, scheduler, loggate, logcircuit, retrypolicy, schema, orgrules, routerclient, kubeapi, orgprovision, orgreconcile, logwindow, keptpods, apiauth, stepsecrets, secretvault, vaultsetup, runparams, triggers, objectstore, groups, holds, cachestore, varaudit, preflight
 import ../common/luaapi
 import ../common/rqlite
 import ../common/dbready
@@ -838,6 +838,31 @@ proc serveAuditSinks(path: string; who: Principal): bool =
     jsonOk(Http200, %*{"name": sname, "deleted": true})
   else:
     problem(Http405, "method_not_allowed", "GET, PUT or DELETE")
+  return true
+
+proc serveAuditArchive(uri: string; qpos: int): bool =
+  ## path == "/api/v1/audit/archive"
+  # docs/database.md, 5.8, docs/archive.md "The archive of the audit" (audit.read): the segments of the chain that were written to the store of the purpose audit, newest last. With ?verify=true every object is read
+  # and checked (its SHA-256 against the anchor, its hashes worked out again, the segments one after the other); without it the anchors are listed and the objects are not touched.
+  if getMethod() != "GET":
+    problem(Http405, "method_not_allowed", "GET")
+    return true
+  var verify = false
+  if qpos >= 0:
+    for k, v in decodeQuery(uri[qpos + 1 .. ^1]):
+      if k == "verify": verify = v in ["1", "true", "yes"]
+  var ac = newRq(coreRef.rqliteUrl)
+  let rep = ac.verifyArchive(newStoreSet(), verify)
+  var segs = newJArray()
+  for s in rep.segments:
+    var o = %*{"from_seq": s.fromSeq, "to_seq": s.toSeq, "events": s.events, "exported_at": s.exportedAt, "store": s.store, "key": s.key}
+    if verify: o["ok"] = %s.ok
+    if s.problem.len > 0: o["problem"] = %s.problem
+    segs.add o
+  var body = %*{"segments": segs, "archived_up_to": rep.archivedUpTo, "verified": verify}
+  if verify: body["ok"] = %rep.ok
+  if rep.problem.len > 0: body["problem"] = %rep.problem
+  jsonOk(Http200, body)
   return true
 
 proc serveAudit(uri: string; qpos: int; who: Principal): bool =
@@ -2930,6 +2955,8 @@ proc onRequest() {.raises: [], gcsafe.} =
         if serveAuditExport(uri, qpos): return
       if path == "/api/v1/audit/sinks" or path.startsWith("/api/v1/audit/sinks/"):
         if serveAuditSinks(path, who): return
+      if path == "/api/v1/audit/archive":
+        if serveAuditArchive(uri, qpos): return
       if path == "/api/v1/audit":
         if serveAudit(uri, qpos, who): return
       if path == "/api/v1/permissions":

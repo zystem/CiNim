@@ -74,6 +74,34 @@ A run under a **legal hold** (its own, its group's or its organisation's, [artif
 
 The store of an organisation for the history is the one it chose for the purpose `history` (`PUT /api/v1/organizations/{slug}/storage`), else the default store of the storage module.
 
+## The archive of the audit
+
+The audit is **one chain of hashes** for the shard (`audit_events`, docs/database.md 5.8) and is kept **90 days** in rqlite. A week before that term, the events that have no copy yet are written to the store of the purpose `audit` (the shard's own choice, `storeFor` with no organisation: the default store of the module when none is chosen) as **segments of the chain** (`core/auditarchive.nim`, once in a pass of the history, with the runs):
+
+* A segment is an object `audit/<from>-<to>.jsonl.gz` (the numbers have 12 digits, so the keys sort in the order of the chain) of at most 2 000 events: a header line (`from_seq`, `to_seq`, `events`, the `prev_hash` of its first event and the `head_hash` of its last), a line for each event with every column, and an end line that says how many lines came before it. The same events give the same bytes, so a write that is repeated changes nothing. A pass writes at most 5 objects; the next goes on.
+* A segment is **checked before it is written**: every hash is worked out again, no `seq` is missing, and its first event has the head hash of the segment before it. A chain that does not check is **not written** (the events are the evidence; `cinim_audit_chain_broken_total` rises and the log says which events). The object is then written, its size and its bytes read back and compared, and **only then** is its anchor written to `audit_anchors`: the range, the head hash, the store, the key, the SHA-256, the number of events and `exported_at`.
+* A segment ends at the first event that is not due, so a clock that went back leaves a younger event inside the chain and the older ones after it wait for it.
+* **What the term does.** The events older than 90 days are deleted whether or not they have a copy (the owner, 2026-12-20: a shard with no store keeps the audit 90 days, as it always did). Nothing goes in silence: an event that goes with no exported anchor over it is counted (`cinim_audit_pruned_unarchived_total`) and the log says `core: audit: N events past their term are deleted with no copy in a store`. The week between the archive and the term is the time a store that does not answer has to come back, and **`cinim_audit_overdue_events` is the alert** for it (above 0: events a day late for their archive; it is also above 0 on a shard with no store for the audit). The segments have **no term** of their own: the store's rules (object lock, lifecycle) decide.
+* The check of the chain that `audit.verifyChain` does takes the oldest event in the database as it stands, so the deletion of the tail does not break it.
+
+```
+GET /api/v1/audit/archive                 the segments, from the anchors; no object is read
+GET /api/v1/audit/archive?verify=true     every object is read and checked
+```
+
+`audit.read` is the right. The answer lists each segment (`from_seq`, `to_seq`, `events`, `exported_at`, `store`, `key`) and `archived_up_to`, the last `seq` that an exported anchor covers. With `verify=true` each segment has `ok` and, when it is not, a `problem`, and the answer has `ok`. A segment is checked as the archive of a run is: the SHA-256 of the object against the anchor, the hashes of its events worked out again, its range and head against the anchor's, then **that the segments follow one another** (a hole is `events N to M are in no segment`) and that the oldest event the database still holds after the last segment has its head hash.
+
+| `problem` | Meaning | What to do |
+|---|---|---|
+| `the store of the segment is not available (…)` | The module is not set up, or the store is not known to it | Check `CINIM_STORAGE_URL` and `GET /api/v1/stores` |
+| `the segment could not be read: …` | The store did not answer, or the object is not there | The store's own log; an object that is gone cannot be brought back from the core |
+| `the SHA-256 of the segment is not the one the anchor holds: the object is damaged` | The bytes changed | Restore the object from the backup of the store |
+| `the segment does not unpack` / `…is cut short` / `…a line that is not JSON` / `…holds N events and says M` / `…does not say what its events are` | The object is damaged | The same |
+| `the hash of event N is not the one its fields give` / `event N does not follow the hash of the one before it` / `the events jump from N to M` | The object is whole but its chain is not: someone changed an event and the object | Treat as an incident |
+| `the segment does not follow the one before it: events N to M are in no segment` | An anchor was deleted, or a segment was never written | The events between are lost to the archive; the audit sinks (D-97) may still have them |
+
+**Not archived, on purpose** (decided by the owner, 2026-12-20): **the outbox.** `pr_status` rows are derived from `runs`, `audit_export` rows are copies of the events of the audit (archived above) and `webhook` rows are deliveries that live 3 days. They have their own terms (7 and 3 days, `core/outbox.nim`), and there is nothing in them that is not somewhere else.
+
 ## Running an archived run again
 
 The rows of an archived run are gone and the database refuses to reopen it, so `:retry` cannot run its failed steps again in the same run. `POST /api/v1/runs/{id}:retry` of a run that was archived and ended `FAILED`, `INFRASTRUCTURE_ERROR` or `TIMED_OUT` makes **a new run** instead (`core/rerun.nim`), from the archive after it has been checked as above, and answers `201`:
@@ -99,6 +127,7 @@ The rows of an archived run are gone and the database refuses to reopen it, so `
 
 ## What to do
 
+* **`cinim_audit_overdue_events` is above 0.** The store of the purpose `audit` is not set up or does not answer. `GET /api/v1/stores`, the storage module's `:check` of the store, and the log lines `core: audit archive:`. You have a week from the first event that is late before the term deletes it; one that goes with no copy is counted in `cinim_audit_pruned_unarchived_total`.
 * **`cinim_archive_overdue_runs` is above 0 for an hour.** Look at the log of the core for `core: history:` lines. If the store is the reason: `GET /api/v1/stores`, then the store itself (blobgate's `:check` of the store). If the log says runs were "not exported (their journal does not check)", `cinim_archive_chain_broken_total` rises: the rows of those runs are the evidence; do not delete them by hand.
 * **The database is big.** The rows of runs older than `archive_after_days` should be gone: check `cinim_archive_overdue_runs`. The file of rqlite does not shrink after a deletion by itself: SQLite reuses the free pages for new rows, so the file stops growing when the load is steady. The chart runs an automatic `VACUUM` once a day (`rqlite.extraArgs`: `-auto-vacuum-int=24h`), which gives the space back (a database of 308 MB with 90 % deleted went to 31 MB in 0.09 s on a scratch node, with the worst write at 0.77 s; `docs/database.md` section 9). `cinim_rqlite_db_freelist_pages` and `cinim_rqlite_auto_vacuums_total` show it; a `VACUUM` blocks writes while it runs, so on a big database look at the time it took before shortening the interval.
 * **A retry of an old run says `artifacts_not_carried`, `archive_unreadable` or `nothing_to_retry`.** See "Running an archived run again": the first means the steps that succeeded left files that a new run does not have (start a new run), the second that the archive is damaged or its script is gone, the third that no step failed.
@@ -108,6 +137,6 @@ The rows of an archived run are gone and the database refuses to reopen it, so `
 * The UI shows what the API answers; there is no page for the terms and no button to confirm a shorter term.
 * The alert rules are in the chart but off (`metrics.alerts.enabled`; the CRDs of your monitoring operator must exist).
 * The second confirmation for a retry of an archived run whose earlier steps left files, the rule of results that a changed step makes stale, and the pairing of groups with the same branch names (`docs/parallel.md` section 11). A run that is not archived and whose volume is gone still says `volume_gone`.
-* The archive of the audit, of the outbox and of the log (they have their own terms).
+* The archive of the log (it has its own term). The outbox is not archived, and a term for the segments of the audit is the store's to set (see "The archive of the audit").
 * The objects are not signed and not encrypted by the core: the store's own settings apply.
 * Rows that arrive later than 3 days after the pointer was published (a very late drain) are deleted with the run at its term, not before.

@@ -12,7 +12,7 @@ import protobuf_serialization/files/type_generator
 import common/[rqlite, states, shimstate, memstats, ctrlauth, luaapi, conductorplan, stepenv, scriptsource, bytestr]
 import ctrlpresence, logwindow, keptpods, stepsecrets, registries, deployprofiles, projectpolicy, runparams, objectstore, runstorage, ctrlconfig
 import std/options
-import groups, apiauth, approvals, audit, outbox, cachestore, drains, holds, joblocks, orgvars, schema, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, schemav3, hubmetrics, bundles, shimmem, archive, rqmonitor, restoredrill
+import groups, apiauth, approvals, audit, outbox, cachestore, drains, holds, joblocks, orgvars, schema, auditarchive, logcircuit, loggate, retrypolicy, shimrecord, liveness, components, stepmetrics, admission, workkick, runlease, journalchain, journaldb, schemav3, hubmetrics, bundles, shimmem, archive, rqmonitor, restoredrill
 
 import ../../build/nimproto/protos     # the types of the messages, made once by tools/proto/nim_flatten.sh (the macro import_proto3 took 7 s in every compile)
 export protos
@@ -569,6 +569,7 @@ proc renderCoreMetrics*(co: Core): string =
       if vals != nil:
         for row in vals: result.add name & "{state=\"" & row[0].getStr.toLowerAscii & "\"} " & $row[1].getInt & "\n"
     result.add archiveMetrics(c.overdueRuns(getTime().toUnix(), shardTerms()))        # docs/database.md, 5.5: the alert on runs that were not exported
+    result.add auditArchiveMetrics(c.overdueEvents(getTime().toUnix()))                # docs/database.md, 5.8: and on events of the audit
     result.add drillMetrics(c)                                                          # docs/database.md, section 9: the last restore drill
   except CatchableError:
     discard                       # rqlite unreachable: the component metric already says so
@@ -767,7 +768,7 @@ proc watchdogPass*(c: var RqClient; profileId: string; coreStartedAt: int64) =
   ## brings back, because the step is no longer wanted.
   let now = getTime().toUnix()
   if now mod 60 < 6:                              # about once a minute: the audit keeps 90 days (core/audit.nim), the outbox its terms (core/outbox.nim)
-    audit.prune(c, now)
+    pruneAudit(c, now)                          # the term of the audit; what goes with no copy in a store is counted (core/auditarchive.nim)
     discard pruneOutbox(c, now)
   c.settle(now)       # locks of jobs: what a run that has ended held is let go, and the lists are looked at (core/joblocks.nim)
   # the profile of a step is that of its run's organisation (SHD-007): its liveness_timeout and retry policy
