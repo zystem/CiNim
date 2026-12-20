@@ -4,10 +4,10 @@
 
 import std/[json, times, strutils]
 import ../common/[rqlite, ctrlauth, ids, clock]
-import ./[migrate, schemav1, schemav2, schemav3, schemav4, schemav5, schemav6, schemav7]
+import ./[migrate, schemav1, schemav2, schemav3, schemav4, schemav5, schemav6, schemav7, schemav8]
 export ids.shardId, ids.newId, migrate
 
-let migrations*: seq[Migration] = migrationsV1 & @[v2, v3, v4, v5, v6, v7]
+let migrations*: seq[Migration] = migrationsV1 & @[v2, v3, v4, v5, v6, v7, v8]
   ## every step of the schema in its order: schema v1 (`core/schemav1.nim`), then the numbered steps that follow it
 
 proc migrate*(c: var RqClient) =

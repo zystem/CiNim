@@ -80,6 +80,17 @@ At about 270 entries a run the Raft log alone would take 40 runs a second. It do
 2. **A poll that had nothing to do wrote.** `dueDrains` ran its `UPDATE` that gives up old drains on every poll, and a write that changes nothing is still an entry of the Raft log: one for each poll of each controller. It looks for such a drain first now (`src/core/drains.nim`), and `tests/integration/tdrains.nim` counts the requests to execute.
 3. **The proxy of the tests added the same 40 ms** (`tools/test/rqproxy.nim` did not set `TCP_NODELAY` on either leg) and `tests/unit/trqproxy.nim` fails without it. The calls of every integration test were slower by that.
 
+## The cost of deleting a run: `tools/bench/fkarchive.nim`
+
+The tool writes `--runs` finished runs of `--steps` steps (as `--prefill-runs` of `dbload` does) into a cluster of its own and deletes the oldest `--delete` of them with the code of the core, in the two ways of the archive: `deleteRows` (the rows after an export) and then the run row, and the retention in one transaction (the 10 statements of `deleteRun`). It reports the mean, p50, p95, p99 and maximum of the time of each, and how many keys the schema has.
+
+```bash
+nim c -d:ssl -d:release -p:src --outdir:build tools/bench/fkarchive.nim
+build/fkarchive --runs=3000 --delete=300 --steps=20 --nodes=3 --json=build/fkarchive.json
+```
+
+It was made to measure what the foreign keys of step M7 cost (database.md 12.4); the numbers are in the row of M7 there.
+
 ## What is decided about the options of section 3.1 of database.md
 
 - **The state of the shim in memory** (4): built at stage 3 (`core/shimmem.nim`); stays.
