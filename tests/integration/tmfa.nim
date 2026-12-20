@@ -60,6 +60,9 @@ suite "D-101 two-step login":
       let cf = c.confirmTotp(kek, eve, codeAt(e.secret, t0), t0)
       let row = c.query(%*[["SELECT * FROM user_mfa WHERE user_name = ?", eve]])["results"][0]["values"][0]
       check e.secret notin $row and cf.recovery[0].replace("-", "") notin $row
+      let codes = c.query(%*[["SELECT code_hash, used_at, used_by FROM user_mfa_recovery WHERE user_name = ? ORDER BY code_hash", eve]])["results"][0]["values"]
+      check codes.len == 10 and $codes notin cf.recovery[0].replace("-", "") and cf.recovery[0].replace("-", "") notin $codes     # hashes, not the codes; none spent
+      check codes.allIt(it[1].getInt == 0 and it[2].getStr == "")
       check c.query(%*[["SELECT value_enc FROM secrets WHERE tenant_id = '~mfa' AND name = ?", eve]])["results"][0]["values"][0][0].getStr.len > 0
       check e.secret notin c.query(%*[["SELECT value_enc FROM secrets WHERE tenant_id = '~mfa' AND name = ?", eve]])["results"][0]["values"][0][0].getStr
     test "turning it off, the reset of the credentials and the deletion of the user each take it away":
@@ -73,6 +76,18 @@ suite "D-101 two-step login":
       check not c.mfaEnabled(a) and c.checkSecondFactor(kek, a, "", t0) == mcNotNeeded
       check c.resetUserCredentials(b, t0).ok and not c.mfaEnabled(b)
       check c.deleteUser(d, t0) and not c.mfaEnabled(d) and c.query(%*[["SELECT count(*) FROM secrets WHERE tenant_id = '~mfa' AND name = ?", d]])["results"][0]["values"][0][0].getInt == 0
+    test "the codes of a person go with the person: turning it off and the reset leave no row of them, and a spent code stays a row until then":
+      let a = person()
+      let b = person()
+      for u in [a, b]:
+        let e = c.enrollTotp(kek, u, "CiNim", t0)
+        let cf = c.confirmTotp(kek, u, codeAt(e.secret, t0), t0)
+        check cf.ok and c.checkSecondFactor(kek, u, cf.recovery[0], t0 + 1) == mcOk
+        check c.query(%*[["SELECT count(*) FROM user_mfa_recovery WHERE user_name = ?", u]])["results"][0]["values"][0][0].getInt == 10      # nine left and one spent
+      c.disableMfa(a)
+      check c.resetUserCredentials(b, t0).ok
+      for u in [a, b]:
+        check c.query(%*[["SELECT count(*) FROM user_mfa_recovery WHERE user_name = ?", u]])["results"][0]["values"][0][0].getInt == 0
     test "the policy: administrators, everyone, or nobody":
       check mfaRequired("admin", true) and not mfaRequired("admin", false) and mfaRequired("all", false) and not mfaRequired("", true) and not mfaRequired("off", true)
 
@@ -173,6 +188,20 @@ suite "D-103 security keys":
       check not c.removeKey(hal, b64url(a1.credentialId))
       check c.removeKey(hal, b64url(a2.credentialId)) and not c.mfaEnabled(hal) and c.recoveryLeft(hal) == 0
       check c.checkSecondFactor(kek, hal, "", t0, cfg = cfg) == mcNotNeeded
+    test "a person who has spent every code and adds a key is given new ones; the spent ones stay as they were":
+      let u = person()
+      var a1 = newAuthenticator('T')
+      let first = register(u, a1, "one")
+      check first.ok and first.recovery.len == 10
+      for code in first.recovery: check c.checkSecondFactor(kek, u, code, t0 + 1, cfg = cfg) == mcOk
+      check c.recoveryLeft(u) == 0
+      var a2 = newAuthenticator('U')
+      let second = register(u, a2, "two")
+      check second.ok and second.recovery.len == 10 and c.recoveryLeft(u) == 10
+      check c.query(%*[["SELECT count(*) FROM user_mfa_recovery WHERE user_name = ?", u]])["results"][0]["values"][0][0].getInt == 20
+      check c.checkSecondFactor(kek, u, first.recovery[0], t0 + 2, cfg = cfg) == mcWrong          # a spent code stays spent
+      check c.checkSecondFactor(kek, u, second.recovery[0], t0 + 2, cfg = cfg) == mcOk
+
     test "turning two-step login off, the reset of the credentials and the deletion of the user take the keys away":
       let a = person()
       let b = person()
@@ -243,13 +272,24 @@ suite "NFR-001 the second factor under what rqlite's forwarding does to a call":
 
     test "NFR-001 a recovery code that was spent and reported as an error lets the person in, and is spent":
       let a = withApp()
-      setRelay(url, rmLostAnswer, "UPDATE user_mfa SET recovery")
+      setRelay(url, rmLostAnswer, "UPDATE user_mfa_recovery SET used_at")
       check r.checkSecondFactor(kek, a.user, a.codes[0], t0 + 1) == mcOk
       check matchedCount() >= 1
       setRelay(url, rmPass)
       check c.recoveryLeft(a.user) == 9
       check c.checkSecondFactor(kek, a.user, a.codes[0], t0 + 2) == mcWrong          # spent once
       check c.checkSecondFactor(kek, a.user, a.codes[1], t0 + 2) == mcOk
+
+    test "NFR-001 two logins with one recovery code, the answers of both lost: the first is let in and the second is not (the gap of docs/database.md 6.6, closed by the row of the code)":
+      let a = withApp()
+      setRelay(url, rmLostAnswer, "UPDATE user_mfa_recovery SET used_at")
+      check r.checkSecondFactor(kek, a.user, a.codes[0], t0 + 1) == mcOk                 # applied, answer lost: it holds its own id, so it was this call
+      check r.checkSecondFactor(kek, a.user, a.codes[0], t0 + 2) == mcWrong              # the row holds the id of the first call: this one did not spend the code
+      check matchedCount() >= 2
+      setRelay(url, rmPass)
+      check c.recoveryLeft(a.user) == 9
+      let row = c.query(%*[["SELECT used_at, used_by FROM user_mfa_recovery WHERE user_name = ? AND used_at > 0", a.user]])["results"][0]["values"]
+      check row.len == 1 and row[0][0].getInt == (t0 + 1) * 1000 and row[0][1].getStr.len >= 40          # the time of the first and the id of its call are kept
 
     test "NFR-001 a code of the app that was accepted and reported as an error lets the person in, and a second login with it is refused":
       let a = withApp()
@@ -262,7 +302,7 @@ suite "NFR-001 the second factor under what rqlite's forwarding does to a call":
 
     test "NFR-001 a recovery code refused for a moment, because the leader had gone, is spent when it is sent again":
       let a = withApp()
-      setRelay(url, rmRefuse, "UPDATE user_mfa SET recovery", times = 1)
+      setRelay(url, rmRefuse, "UPDATE user_mfa_recovery SET used_at", times = 1)
       check r.checkSecondFactor(kek, a.user, a.codes[0], t0 + 1) == mcOk
       check matchedCount() == 1 and c.recoveryLeft(a.user) == 9
 
