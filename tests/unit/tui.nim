@@ -864,6 +864,17 @@ suite "the actions of a run":
     let r = handle(cfg, fakeCore(), req("POST", "/ui/runs/s1_b/retry", cookie = session))
     check r.status == 303 and r.header("Location") == "/ui/runs/s1_b"
     check posted == @["tok-ann /api/v1/runs/s1_b:retry {}"]
+  test "PIP-015 the retry of a run that was archived makes a new run: the button goes to the new one, and the page of the new run names the old (a link)":
+    postAnswer = ok(%*{"id": "s1_new", "retry_of": "s1_b", "state": "QUEUED", "reused_steps": [0], "retried_steps": [1]})
+    let r = handle(cfg, fakeCore(), req("POST", "/ui/runs/s1_b/retry", cookie = session))
+    check r.status == 303 and r.header("Location") == "/ui/runs/s1_new"
+    postAnswer = ok(%*{"id": "../x", "state": "QUEUED"})            # an id that is not one is not followed
+    check handle(cfg, fakeCore(), req("POST", "/ui/runs/s1_b/retry", cookie = session)).header("Location") == "/ui/runs/s1_b"
+    routes["/api/v1/runs/s1_new"] = %*{"id": "s1_new", "organization": "acme", "state": "QUEUED", "retry_of": "s1_b", "steps": []}
+    let p = handle(cfg, fakeCore(), req("GET", "/ui/runs/s1_new", cookie = session)).body
+    check "<dt>Retry of</dt><dd><a href=\"/ui/runs/s1_b\">s1_b</a>" in p
+    routes["/api/v1/runs/s1_new"] = %*{"id": "s1_new", "organization": "acme", "state": "QUEUED", "retry_of": "<b>x</b>", "steps": []}
+    check "Retry of" notin handle(cfg, fakeCore(), req("GET", "/ui/runs/s1_new", cookie = session)).body
   test "what the core refuses is told in its words and the run is left as it is (it has ended; nothing failed; the role may not)":
     postAnswer = ApiResult(status: asRefused, code: 409, message: "the run has ended already (OK)")
     let r = handle(cfg, fakeCore(), req("POST", "/ui/runs/s1_b/abort", cookie = session))

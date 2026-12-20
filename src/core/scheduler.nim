@@ -151,10 +151,6 @@ proc queueIsFull*(c: var RqClient; profileId: string): bool =
   let r = c.query(%*[["SELECT count(*) FROM runs WHERE profile_id = ? AND state NOT IN ('OK', 'FAILED', 'ABORTED', 'SKIPPED', 'TIMED_OUT', 'INFRASTRUCTURE_ERROR')", profileId]])
   r["results"][0]{"values"}[0][0].getBiggestInt >= maxUnfinishedRuns
 
-func stepKeyOf*(ordinal, retries: int): string =
-  ## the key of a step's answer in the journal: `s<number>`, and `s<number>~<n>` after the step has been run again n times (docs/parallel.md section 11)
-  if retries > 0: "s" & $ordinal & "~" & $retries else: "s" & $ordinal
-
 type AbortOutcome* = enum
   coNotFound, coAborted, coAlreadyFinished
 
@@ -272,7 +268,7 @@ proc retryPlan(c: var RqClient; runId: string): tuple[outcome: RetryOutcome, sta
   (roRetried, was, failed)
 
 proc runActions*(c: var RqClient; runId, state: string): tuple[abort, retry: bool] =
-  ## what the state of a run allows, apart from who asks: it can be stopped while it has not ended, and run again when it failed, its volume is there and a step failed.
+  ## what the state of a run allows, apart from who asks: it can be stopped while it has not ended, and run again when it failed, its volume is there and a step failed (a run that was archived is run again as a new run, core/rerun.nim: it is offered when it ended in a state that may be run again, and the call reads the archive).
   ## The API adds the rights of the caller (`actions` of GET /api/v1/runs/{id}); the calls themselves check again.
   var cur = rsCreated
   var known = false
@@ -280,7 +276,7 @@ proc runActions*(c: var RqClient; runId, state: string): tuple[abort, retry: boo
     if protoName(s) == state:
       cur = s
       known = true
-  (known and canRun(cur, rsAborted), c.retryPlan(runId).outcome == roRetried)
+  (known and canRun(cur, rsAborted), c.retryPlan(runId).outcome in {roRetried, roArchived})
 
 proc retryRun*(c: var RqClient; runId: string; now: int64): tuple[outcome: RetryOutcome, state: string, steps: seq[int]] =
   ## Run again only what failed (PIP-015 failed-only, docs/parallel.md section 11): the same run, if its volume is still there. A run that ended FAILED, INFRASTRUCTURE_ERROR
@@ -327,7 +323,7 @@ proc stateOfRun*(co: Core; runId: string): string =
 proc getRun*(co: Core; runId: string; stores: StoreSet = nil): JsonNode =
   ## `stores` is where the archive of a run that was archived is read from (the storage module's stores when it is nil)
   var c = newRq(co.rqliteUrl)
-  let r = c.query(%*[["SELECT r.id, COALESCE((SELECT g.path FROM groups g WHERE g.id = r.group_id), ''), r.state, r.created_at, r.updated_at, COALESCE(o.slug, ''), r.params, COALESCE(r.trigger_id, ''), r.fail_code, r.fail_message, r.source_repository, r.source_commit, r.source_path, r.source_base, r.source_ref, r.trusted, COALESCE(r.actor_id, ''), r.approval_required, r.approval_deadline, r.verified, r.archived_at " &
+  let r = c.query(%*[["SELECT r.id, COALESCE((SELECT g.path FROM groups g WHERE g.id = r.group_id), ''), r.state, r.created_at, r.updated_at, COALESCE(o.slug, ''), r.params, COALESCE(r.trigger_id, ''), r.fail_code, r.fail_message, r.source_repository, r.source_commit, r.source_path, r.source_base, r.source_ref, r.trusted, COALESCE(r.actor_id, ''), r.approval_required, r.approval_deadline, r.verified, r.archived_at, r.retry_of " &
     "FROM runs r LEFT JOIN organizations o ON o.id = r.tenant_id WHERE r.id = ?", runId]])
   let vals = r["results"][0]{"values"}
   if vals == nil or vals.len == 0: return nil
@@ -335,6 +331,7 @@ proc getRun*(co: Core; runId: string; stores: StoreSet = nil): JsonNode =
   result = %*{"id": row[0].getStr, "organization": row[5].getStr, "project": row[1].getStr, "state": row[2].getStr,
               "created_at": $(row[3].getBiggestInt div 1000), "updated_at": $(row[4].getBiggestInt div 1000)}
   if row[7].getStr.len > 0: result["trigger_id"] = %row[7].getStr
+  if row[21].getStr.len > 0: result["retry_of"] = %row[21].getStr          # the run this one is the retry of (core/rerun.nim)
   if row[10].getStr.len > 0:
     result["source"] = %*{"repository": row[10].getStr, "commit": row[11].getStr, "path": row[12].getStr}
     if row[13].getStr.len > 0: result["source"]["base"] = %row[13].getStr          # D-82
