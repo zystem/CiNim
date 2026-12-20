@@ -9,11 +9,14 @@ import ./migrate
 const journalStaleMessage* = "journal: the run is not at the position that was read"
   ## the words of the error of the trigger; `core/journaldb.nim` tells a refusal of the guard from every other error by them
 
+const journalGuardTrigger* = "CREATE TRIGGER IF NOT EXISTS journal_guard_check BEFORE INSERT ON journal_guard BEGIN " &
+  "SELECT CASE WHEN EXISTS (SELECT 1 FROM run_live WHERE run_id = NEW.run_id AND journal_seq = NEW.seq AND journal_tip = NEW.tip) THEN RAISE(IGNORE) " &
+  "ELSE RAISE(ABORT, '" & journalStaleMessage & "') END; END"
+  ## the text of the trigger, for the step that rebuilds `run_live` (core/schemav8.nim) and has to make it again: one text, so that the two cannot differ
+
 const v3ddl = [
   "CREATE TABLE IF NOT EXISTS journal_guard (run_id TEXT NOT NULL, seq INTEGER NOT NULL, tip TEXT NOT NULL) STRICT",
-  "CREATE TRIGGER IF NOT EXISTS journal_guard_check BEFORE INSERT ON journal_guard BEGIN " &
-  "SELECT CASE WHEN EXISTS (SELECT 1 FROM run_live WHERE run_id = NEW.run_id AND journal_seq = NEW.seq AND journal_tip = NEW.tip) THEN RAISE(IGNORE) " &
-  "ELSE RAISE(ABORT, '" & journalStaleMessage & "') END; END",
+  journalGuardTrigger,
 ]
 
 const v3* = Migration(version: 3, name: "the journal of a run as a compare-and-swap (docs/database.md, 6.2)", statements: @v3ddl)

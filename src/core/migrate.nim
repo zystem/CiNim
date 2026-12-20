@@ -13,6 +13,9 @@ type
     name*: string
     statements*: seq[string]
     addColumns*: seq[tuple[table, column, definition: string]]
+    preflight*: seq[tuple[name, sql: string]]
+      ## checks that run before the step does anything: each `sql` counts the rows that the step cannot take (one number); when any is not 0 the step stops with the counts and the database is as it was.
+      ## For a step that adds a rule the old rows may break (a foreign key). They are part of the checksum, when there are any.
 
   SchemaError* = object of CatchableError
     ## the database is of a newer schema than this program, or a step that ran has been changed: the core must not go on
@@ -21,6 +24,7 @@ proc checksum*(m: Migration): string =
   var text = $m.version & "\n" & m.name
   for st in m.statements: text.add "\n" & st
   for col in m.addColumns: text.add "\nADD " & col.table & " " & col.column & " " & col.definition
+  for p in m.preflight: text.add "\nCHECK " & p.name & " " & p.sql
   toHex(sha256(text))
 
 proc columnExists(c: var RqClient; table, column: string): bool =
@@ -56,6 +60,15 @@ proc migrate*(c: var RqClient; list: openArray[Migration]; table = "schema_migra
     for a in applied:
       if a.version == m.version: done = true
     if done: continue
+    if m.preflight.len > 0:
+      var bad: seq[string]
+      for p in m.preflight:
+        let v = c.query(%*[[p.sql]])["results"][0]{"values"}
+        let n = if v != nil and v.len > 0: v[0][0].getBiggestInt else: 0
+        if n > 0: bad.add p.name & ": " & $n
+      if bad.len > 0:
+        raise newException(SchemaError, "step " & $m.version & " of the schema (" & m.name & ") cannot be run: rows that it cannot take, by what is wrong with them: " & bad.join("; ") &
+                                        ". Nothing was changed; mend or remove these rows and start again")
     for col in m.addColumns: c.addColumn(col)
     var batch = newJArray()
     for st in m.statements: batch.add %st

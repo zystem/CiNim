@@ -43,8 +43,9 @@ suite "D-111 webhooks":
     proc run(group = ""; tenant = org): string = co.createRun("return 1", tenant, profile, groupId = group)
     proc setState(r, state: string) = discard c.execute(%*[["UPDATE runs SET state = ?, fail_code = ?, fail_message = ? WHERE id = ?", state, (if state == "FAILED": "script_error" else: ""), (if state == "FAILED": "tests failed" else: ""), r]])
     proc failStep(r: string; ordinal, code: int) =
-      discard c.execute(%*[["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, created_at, attempt) VALUES (?, 't1', ?, 'j', ?, 'sh', 'FAILED', ?, 'alpine', 'false', 0, 1)",
-                            newId(), r, ordinal, profile],
+      discard c.execute(%*[["INSERT OR IGNORE INTO jobs (id, tenant_id, run_id, key, state, profile_id) VALUES (?, 't1', ?, 'job-1', 'FAILED', ?)", "j-" & r, r, profile],          # a step has its job (the foreign keys)
+                           ["INSERT INTO steps (id, tenant_id, run_id, job_id, ordinal, type, state, profile_id, image, command, created_at, attempt) VALUES (?, 't1', ?, ?, ?, 'sh', 'FAILED', ?, 'alpine', 'false', 0, 1)",
+                            newId(), r, "j-" & r, ordinal, profile],
                             ["INSERT INTO step_attempts (run_id, ordinal, attempt, tenant_id, exit_code, termination) VALUES (?, ?, 1, 't1', ?, 'timeout')", r, ordinal, code]])
     proc rowsOf(w: WebhookRow): seq[tuple[run, event, key: string; sent: bool]] =
       let v = c.query(%*[["SELECT json_extract(payload, '$.run_id'), json_extract(payload, '$.event'), key, sent_at FROM outbox WHERE topic = 'webhook' AND json_extract(payload, '$.webhook_id') = ? ORDER BY created_at, key", w.id]])["results"][0]{"values"}

@@ -323,7 +323,7 @@ proc deleteRun(c: var RqClient; ss: StoreSet; runId: string; archivedAt: int64; 
     discard deletedArchivesTotal.fetchAdd(1)
   if not dropHeldLogs(c, ss, runId): return false
   discard c.execute(%*[["DELETE FROM run_journal WHERE run_id = ?", runId], ["DELETE FROM step_attempts WHERE run_id = ?", runId], ["DELETE FROM steps WHERE run_id = ?", runId],
-    ["DELETE FROM jobs WHERE run_id = ?", runId], ["DELETE FROM step_drains WHERE run_id = ?", runId],
+    ["DELETE FROM jobs WHERE run_id = ?", runId], ["DELETE FROM step_drains WHERE run_id = ?", runId], ["DELETE FROM run_live WHERE run_id = ?", runId],
     ["DELETE FROM run_approvals WHERE run_id = ?", runId], ["DELETE FROM held_logs WHERE run_id = ?", runId], ["DELETE FROM lock_waiters WHERE run_id = ?", runId],
     ["DELETE FROM runs WHERE id = ?", runId]], transaction = true)
   discard deletedRunsTotal.fetchAdd(1)

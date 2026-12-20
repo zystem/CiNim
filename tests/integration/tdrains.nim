@@ -138,9 +138,10 @@ suite "DAT-003 the drain of a step's leavings":
       for i in 0 ..< 20: discard c.dueDrains(defaultProfile, getTime().toUnix())
       check executions() == before
       # a drain that is older than a day is given up, and that is one write
-      discard c.execute(%*[["INSERT INTO step_drains (run_id, ordinal, attempt, tenant_id, profile_id, created_at, updated_at) VALUES (?, 0, 1, 't1', ?, ?, ?)", "stale-" & sfx, defaultProfile,
+      let staleRun = co.createRun("return 1", org, prof)                     # a drain belongs to a run since the foreign keys (docs/database.md, 12.4 M7)
+      discard c.execute(%*[["INSERT INTO step_drains (run_id, ordinal, attempt, tenant_id, profile_id, created_at, updated_at) VALUES (?, 0, 1, 't1', ?, ?, ?)", staleRun, defaultProfile,
                             (getTime().toUnix() - 2 * 86400) * 1000, (getTime().toUnix() - 2 * 86400) * 1000]])
       let beforeGiveUp = executions()
       check c.dueDrains(defaultProfile, getTime().toUnix()).len == 0
       check executions() > beforeGiveUp
-      check c.query(%*[["SELECT state FROM step_drains WHERE run_id = ?", "stale-" & sfx]])["results"][0]["values"][0][0].getStr == "failed"
+      check c.query(%*[["SELECT state FROM step_drains WHERE run_id = ?", staleRun]])["results"][0]["values"][0][0].getStr == "failed"

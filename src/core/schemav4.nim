@@ -14,6 +14,19 @@ import ./migrate
 const finalStates = "('OK', 'FAILED', 'ABORTED', 'SKIPPED', 'TIMED_OUT', 'INFRASTRUCTURE_ERROR')"
   ## the final states of `common/states.nim`, as the SQL of the trigger and of the move of data names them
 
+const runsEndTrigger* =
+  # `AFTER UPDATE OF state`, and only a move into a final state from one that is not: the update inside it does not change the state, so it does not fire the trigger again
+  "CREATE TRIGGER IF NOT EXISTS runs_end AFTER UPDATE OF state ON runs " &
+  "WHEN NEW.state IN " & finalStates & " AND OLD.state NOT IN " & finalStates & " BEGIN " &
+  "UPDATE runs SET " &
+  "steps_total = (SELECT count(*) FROM steps s WHERE s.run_id = NEW.id), " &
+  "steps_failed = (SELECT count(*) FROM steps s WHERE s.run_id = NEW.id AND s.state IN ('FAILED', 'LOST', 'TIMED_OUT')), " &
+  "journal_tip = COALESCE((SELECT l.journal_tip FROM run_live l WHERE l.run_id = NEW.id), NEW.journal_tip), " &
+  "lease_attempt = COALESCE((SELECT l.lease_attempt FROM run_live l WHERE l.run_id = NEW.id), NEW.lease_attempt) " &
+  "WHERE id = NEW.id; " &
+  "DELETE FROM run_live WHERE run_id = NEW.id; END"
+  ## the text of the trigger, for the step that rebuilds `steps` and `run_live` (core/schemav8.nim) and has to make it again: one text, so that the two cannot differ
+
 const v4ddl = [
   # the runs that have ended and still have a live row (every run that was not archived): what the row held that the run keeps, and the totals that only `handleFinish` wrote
   "UPDATE runs SET " &
@@ -26,16 +39,7 @@ const v4ddl = [
   # an archived run has no live row and was never told again: what it was told last is its state
   "UPDATE runs SET status_sent = state WHERE archived_at > 0 AND status_sent = ''",
   "DELETE FROM run_live WHERE run_id IN (SELECT id FROM runs WHERE state IN " & finalStates & ")",
-  # `AFTER UPDATE OF state`, and only a move into a final state from one that is not: the update inside it does not change the state, so it does not fire the trigger again
-  "CREATE TRIGGER IF NOT EXISTS runs_end AFTER UPDATE OF state ON runs " &
-  "WHEN NEW.state IN " & finalStates & " AND OLD.state NOT IN " & finalStates & " BEGIN " &
-  "UPDATE runs SET " &
-  "steps_total = (SELECT count(*) FROM steps s WHERE s.run_id = NEW.id), " &
-  "steps_failed = (SELECT count(*) FROM steps s WHERE s.run_id = NEW.id AND s.state IN ('FAILED', 'LOST', 'TIMED_OUT')), " &
-  "journal_tip = COALESCE((SELECT l.journal_tip FROM run_live l WHERE l.run_id = NEW.id), NEW.journal_tip), " &
-  "lease_attempt = COALESCE((SELECT l.lease_attempt FROM run_live l WHERE l.run_id = NEW.id), NEW.lease_attempt) " &
-  "WHERE id = NEW.id; " &
-  "DELETE FROM run_live WHERE run_id = NEW.id; END",
+  runsEndTrigger,
 ]
 
 const v4* = Migration(version: 4, name: "run_live ends with its run (docs/database.md, 5.3)", statements: @v4ddl,

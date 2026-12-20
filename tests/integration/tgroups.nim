@@ -112,7 +112,7 @@ suite "PRJ-001 the groups of an organisation":
       check c.deleteGroup(org, "top").error.contains("below")
       let r = co.createRun("return 1", org, prof, groupId = c.groupIdOf(org, "top/sub").id)
       check c.deleteGroup(org, "top/sub").error.contains("runs")
-      discard c.execute(%*[["DELETE FROM runs WHERE id = ?", r]])
+      discard c.execute(%*[["DELETE FROM run_live WHERE run_id = ?", r], ["DELETE FROM runs WHERE id = ?", r]])          # the children first, as the archive does (the foreign keys, docs/database.md 12.4 M7)
       let sub = c.groupIdOf(org, "top/sub").id
       check c.setScopeVariable(vsGroup, sub, "V", "x", now) == ""
       check c.deleteGroup(org, "top/sub").deleted
