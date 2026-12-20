@@ -2,12 +2,12 @@
 ## is needed here, `tests/integration/tschemav1.nim` runs it through rqlite). A table that breaks a rule, or has no row in the table of section 5.10, fails here.
 import std/[unittest, strutils, sets, tables, os, json]
 import db_connector/db_sqlite
-import core/[schema, schemav1, schemav2, schemav3, schemav4, schemav5, schemav6, schemav7, schemav8]
+import core/[schema, schemav1, schemav2, schemav3, schemav4, schemav5, schemav6, schemav7, schemav8, schemav10]
 
 const
   # the tables of the shard itself: no `tenant_id` (docs/database.md, principle 7). `organizations` has the id of the tenant as its key; a user, a role and the key of the vault belong to the
   # shard; a bundle is kept once for each content, whoever's script it is; the audit chain is one for the shard
-  shardTables = ["organizations", "users", "roles", "role_permissions", "vault_meta", "audit_sinks", "user_mfa", "webauthn_credentials", "bundles", "audit_anchors", "restore_drills", "core_epoch", "epoch_fence", "journal_guard"]
+  shardTables = ["organizations", "users", "roles", "role_permissions", "vault_meta", "audit_sinks", "user_mfa", "user_mfa_recovery", "webauthn_credentials", "bundles", "audit_anchors", "restore_drills", "core_epoch", "epoch_fence", "journal_guard"]
   timeNames = ["at", "since", "not_before", "approval_deadline"]    ## besides the names that end in `_at` or `_until`
 
 proc fresh(): DbConn =
@@ -22,6 +22,7 @@ proc fresh(): DbConn =
   for st in v6.statements: result.exec(sql(st))
   for st in v7.statements: result.exec(sql(st))
   for st in v8.statements: result.exec(sql(st))
+  for st in v10.statements: result.exec(sql(st))
 
 proc tables(db: DbConn): seq[string] =
   for r in db.getAllRows(sql"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"): result.add r[0]

@@ -82,7 +82,7 @@ suite "NFR-010 the foreign keys through rqlite":
       var after = counts()
       check scalar("SELECT count(*) FROM schema_migrations WHERE version = 8") == "1"
       for i in 0 ..< before.len: check after[i] == before[i]
-      check keysCount() == 10
+      check keysCount() == 10 + 1                                        # the ten of this step, and the one of `user_mfa_recovery` (migration 10, which the same migrate(c) ran)
       check scalar("SELECT count(*) FROM pragma_foreign_key_check") == "0"
       check scalar("SELECT count(*) FROM pragma_table_info('run_live') WHERE name = 'status_sent'") == "0"
       migrate(c)                                                         # a second time: nothing to do, nothing changed
