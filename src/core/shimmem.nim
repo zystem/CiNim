@@ -66,6 +66,25 @@ proc shimGet*(run: string; ordinal, attempt: int): ShimMem =
       let s = table[i]
       result = (true, s.n.int, text(s.phase, s.phaseLen.int), text(s.json, s.jsonLen.int), text(s.source, s.sourceLen.int), s.seenAt)
 
+type ShimStats* = tuple[held, silent: int; oldestAge: int64]
+
+proc shimStats*(now, silentAfter: int64): ShimStats =
+  ## What the core knows of the heartbeats of the shims it holds a state for (the steps that run: a state is dropped when its step ends): how many, how long ago the oldest last heartbeat was, and how many are
+  ## older than `silentAfter` seconds. A number and not a series for each Pod: the Pods are short-lived and a series for each would never end (docs/metrics.md).
+  withLock lock:
+    for k in 0 ..< slots:
+      if not table[k].used: continue
+      inc result.held
+      let age = max(0'i64, now - table[k].seenAt)
+      result.oldestAge = max(result.oldestAge, age)
+      if age > silentAfter: inc result.silent
+
+proc renderShimMetrics*(now, silentAfter: int64): string =
+  let st = shimStats(now, silentAfter)
+  "# HELP cinim_shim_states Attempts whose shim the core holds a state for (the steps that run now).\n# TYPE cinim_shim_states gauge\ncinim_shim_states " & $st.held & "\n" &
+  "# HELP cinim_shim_heartbeat_oldest_seconds Seconds since the oldest of the last heartbeats of those shims (0 when there is none).\n# TYPE cinim_shim_heartbeat_oldest_seconds gauge\ncinim_shim_heartbeat_oldest_seconds " & $st.oldestAge & "\n" &
+  "# HELP cinim_shim_silent Shims of those whose last heartbeat is older than the limit of the component check (30 s): a step that has gone quiet.\n# TYPE cinim_shim_silent gauge\ncinim_shim_silent " & $st.silent & "\n"
+
 proc shimPut*(run: string; ordinal, attempt, n: int; phase, json, source: string; seenAt: int64): bool =
   ## stores the state if its event number is higher than the stored one (two paths racing cannot move it back); true when it was stored
   if run.len > 48: return false

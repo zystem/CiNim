@@ -76,6 +76,31 @@ suite "docs/database.md 5.3 the shim state of an attempt is in the memory of the
     check shimGet("r", 0, 1).n == 1 and shimGet("r", 0, 1).json == ""
     check not shimPut("r", 0, 1, 1, "running", "{}", "channel", 2)
 
+suite "docs/database.md 12.4 M8 the heartbeat of the shims in /metrics":
+  setup: shimResetAll()
+  test "RUN-016 with no shim held the numbers are 0, and the page says so":
+    check shimStats(1000, 30) == (held: 0, silent: 0, oldestAge: 0'i64)
+    let page = renderShimMetrics(1000, 30)
+    check "cinim_shim_states 0\n" in page and "cinim_shim_heartbeat_oldest_seconds 0\n" in page and "cinim_shim_silent 0\n" in page
+  test "RUN-016 the number held, the age of the oldest heartbeat and how many are older than the limit; a step that ends leaves the count":
+    discard shimPut("a", 0, 1, 1, "running", "{}", "channel", 990)       # 10 s ago
+    discard shimPut("b", 0, 1, 1, "running", "{}", "channel", 970)       # 30 s ago: not yet silent (older than the limit is)
+    discard shimPut("c", 0, 1, 1, "running", "{}", "pod_log", 900)       # 100 s ago
+    check shimStats(1000, 30) == (held: 3, silent: 1, oldestAge: 100'i64)
+    let page = renderShimMetrics(1000, 30)
+    check "cinim_shim_states 3\n" in page and "cinim_shim_heartbeat_oldest_seconds 100\n" in page and "cinim_shim_silent 1\n" in page
+    shimDrop("c", 0)
+    check shimStats(1000, 30) == (held: 2, silent: 0, oldestAge: 30'i64)
+  test "RUN-016 a heartbeat that is later than now (a clock that moved back) is an age of 0, never negative":
+    discard shimPut("d", 0, 1, 1, "running", "{}", "channel", 2000)
+    check shimStats(1000, 30).oldestAge == 0
+  test "RUN-016 every line of the page is a number, as Prometheus reads it, and there is a series for no Pod":
+    discard shimPut("e", 0, 1, 1, "running", "{}", "channel", 990)
+    for l in renderShimMetrics(1000, 30).splitLines:
+      if l.len == 0 or l[0] == '#': continue
+      check l.split(' ').len == 2 and '{' notin l
+      discard parseInt(l.split(' ')[1])
+
 suite "docs/database.md 5.4 the digest of a bundle":
   test "the same script gives the same digest, another script, version of the API or module another":
     let d = bundleDigest("return 1", 1)
