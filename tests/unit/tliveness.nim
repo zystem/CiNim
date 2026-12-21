@@ -1,6 +1,7 @@
 import std/unittest
+import db_connector/db_sqlite
 import common/states
-import core/[liveness, retrypolicy]
+import core/[liveness, retrypolicy, schema, schemav12, migrate]
 
 suite "liveness_timeout":
   let T = 300
@@ -93,3 +94,71 @@ suite "DAT-004 the cache settings of an organisation":
     for bad in [-2, 3651]:
       s.cacheRetentionDays = bad
       check validate(s) != ""
+
+suite "a Pod that waits for room is not a Pod that failed to start (the capacity wait, step capacity-wait of docs/settings.md)":
+  let T = 300
+  const noRoom = "0/6 nodes are available: 1 Insufficient cpu, 2 Insufficient memory, 3 node(s) had untolerated taint(s). preemption: 0/6 nodes are available: 3 No preemption victims found for incoming pod, 3 Preemption is not helpful for scheduling."
+  test "the scheduler's words that say there is no room are told from the ones that say the Pod can never be placed":
+    check waitsForCapacity("Unschedulable", noRoom)
+    check waitsForCapacity("Unschedulable", "0/3 nodes are available: 3 Too many pods. preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.")
+    check waitsForCapacity("Unschedulable", "0/4 nodes are available: 2 Insufficient ephemeral-storage, 2 Insufficient pods.")
+    # a Pod that can never be placed, or that is held for another reason, is a configuration fault and keeps the start timeout
+    check not waitsForCapacity("Unschedulable", "0/6 nodes are available: 3 node(s) didn't match Pod's node affinity/selector, 3 node(s) had untolerated taint(s).")
+    check not waitsForCapacity("Unschedulable", "0/6 nodes are available: pod has unbound immediate PersistentVolumeClaims.")
+    check not waitsForCapacity("ImagePullBackOff", "Back-off pulling image \"x\": Insufficient space left")
+    check not waitsForCapacity("", noRoom)                               # a message with no reason is not the scheduler's
+    check not waitsForCapacity("Unschedulable", "")
+  test "while it waits for room, and a step of its run is running, the start timeout does not apply; the capacity timeout does":
+    let s = StepLiveness(state: ssStarting, claimedAt: 1000, shimN: 0, waitingForCapacity: true, runBusy: true)
+    check judge(s, 1301, 0, T, 3600) == lOk                              # the start timeout would have fired here
+    check judge(s, 4600, 0, T, 3600) == lOk                              # exactly the capacity timeout: not yet
+    check judge(s, 4601, 0, T, 3600) == lCapacityTimeout
+    check judge(s, 1301, 0, T) == lOk                                   # the default capacity timeout is an hour
+  test "a Pod that does not wait for room is judged as before, whatever its run is doing":
+    for busy in [false, true]:
+      let s = StepLiveness(state: ssStarting, claimedAt: 1000, shimN: 0, waitingForCapacity: false, runBusy: busy, runProgressAt: 1250)
+      check judge(s, 1300, 0, T, 3600) == lOk
+      check judge(s, 1301, 0, T, 3600) == lStartTimeout                  # the progress of the run does not move the clock of a Pod that is not waiting for room
+  test "if not even one step of the run runs, the old behaviour stays: the start timeout, the run ends in an infrastructure error":
+    let s = StepLiveness(state: ssStarting, claimedAt: 1000, shimN: 0, waitingForCapacity: true, runBusy: false)
+    check judge(s, 1300, 0, T, 3600) == lOk
+    check judge(s, 1301, 0, T, 3600) == lStartTimeout
+  test "a run whose steps ran and ended, and whose others still find no room, is given the start timeout from the last end, not from the hand-out":
+    let s = StepLiveness(state: ssStarting, claimedAt: 1000, shimN: 0, waitingForCapacity: true, runBusy: false, runProgressAt: 5000)
+    check judge(s, 5300, 0, T, 3600) == lOk                              # a step of its run ended at 5000: the others have the whole timeout from then
+    check judge(s, 5301, 0, T, 3600) == lStartTimeout
+    check judge(s, 5301, 5200, T, 3600) == lOk                           # and a restart of core still gives everyone a fresh timeout
+  test "a restart of core gives the wait a fresh start, as it does the other timeouts":
+    let s = StepLiveness(state: ssStarting, claimedAt: 1000, shimN: 0, waitingForCapacity: true, runBusy: true)
+    check judge(s, 9000, 8000, T, 3600) == lOk
+    check judge(s, 11601, 8000, T, 3600) == lCapacityTimeout
+  test "a shim that has spoken is judged by its silence whatever the Pod once said":
+    let s = StepLiveness(state: ssRunning, claimedAt: 1000, shimN: 2, shimSeenAt: 2000, waitingForCapacity: true, runBusy: true)
+    check judge(s, 2100, 0, T, 3600) == lOk
+    check judge(s, 2301, 0, T, 3600) == lSilent
+  test "a step that ended for want of room is not run again, like one that did not start; the setting has a range and a default of an hour":
+    check decide("capacity_timeout", 1, defaultPolicy()) == dFailInfra
+    check decide("capacity_timeout", 3, RetryPolicy(infraRetries: 20, backoffBase: 5)) == dFailInfra
+    var st = defaultSettings()
+    check st.capacityTimeout == 3600 and validate(st) == ""
+    st.capacityTimeout = 59
+    check validate(st) != ""
+    st.capacityTimeout = 60
+    check validate(st) == ""
+    st.capacityTimeout = 86400
+    check validate(st) == ""
+    st.capacityTimeout = 86401
+    check validate(st) != ""
+
+suite "migration 12: capacity_timeout of an execution profile (docs/settings.md)":
+  test "the step is number 12 and the core runs it; the column is added with the default to the profiles that exist":
+    check v12.version == 12 and migrations.len >= 12 and migrations[11].version == 12
+    let db = open(":memory:", "", "", "")
+    for m in migrations:
+      if m.version > 11: break
+      for col in m.addColumns: db.exec(sql("ALTER TABLE " & col.table & " ADD COLUMN " & col.column & " " & col.definition))
+      for st in m.statements: db.exec(sql(st))
+    db.exec(sql"INSERT INTO execution_profiles (id, tenant_id, name, namespace) VALUES ('p1', 't1', 'n', 'ns')")
+    for col in v12.addColumns: db.exec(sql("ALTER TABLE " & col.table & " ADD COLUMN " & col.column & " " & col.definition))
+    check db.getValue(sql"SELECT capacity_timeout FROM execution_profiles WHERE id = 'p1'") == "3600"
+    check $defaultSettings().capacityTimeout == db.getValue(sql"SELECT capacity_timeout FROM execution_profiles WHERE id = 'p1'")      # the default of the table and of the code are one number
