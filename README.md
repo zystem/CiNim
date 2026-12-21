@@ -70,10 +70,7 @@ Dependencies that are not plain nimble packages:
 - The client of the Kubernetes API is the nimble package `kubeclient` (it comes with `nimble install -d --lockFile=cinim.lock`; its TLS is BearSSL and needs no `-d:ssl`; the core is built with `-d:ssl` for its other TLS, which `tests/nim.cfg` sets for the tests).
 
 `tools/test/run.sh` runs all unit tests and the integration tests that need only rqlite, in parallel (about 2 minutes; rqlite runs in Docker containers, one per worker, removed when the run ends (kept when an integration test failed)). 
-Integration tests run against a real cluster and are described in the header of `tests/integration/tm1skeleton.nim`. They need rqlite
-(`CINIM_RQLITE_URL`), a cluster that the command in `CINIM_KUBECTL` names, VictoriaLogs and vlagent (`CINIM_VICTORIALOGS_URL`, `CINIM_VLAGENT_URL`). A test
-cluster is brought up with the chart `deploy/charts/cinim-shard`, which brings rqlite, VictoriaLogs and vlagent as subcharts (docs/deployment.md). Core can run on a
-separate host that the Pods can reach (`CINIM_CORE_HOST`; you start it there yourself).
+The tests in the repository need only rqlite. What a whole cluster adds (the core, the job controller, the conductor and the shim in real step Pods) is tested on a **deployed shard**: a test cluster is brought up with the chart `deploy/charts/cinim-shard`, which brings rqlite, VictoriaLogs and vlagent as subcharts (docs/deployment.md), and the pipeline of this repository (`.ci/pipeline.lua`) is run by it on every push, the tests of this repository among its steps. The suite that started a core on a developer's machine and `kubectl proxy` for it was removed on 2026-12-21: it had not run since the key service became required (D-106).
 
 Every test file writes its results as XML in the JUnit format, `build/test-results/<kind>-<name>.xml`; what failed, and why, is `build/testresults failures build/test-results/*.xml` (the runner prints it at the end). A file fails on its exit code, on a failed test and when its XML is not complete. The `nimble` tasks do not write the XML.
 

@@ -136,7 +136,7 @@ files=""
 if [ -n "${COMPONENTS:-}${CHANGED_TESTS:-}" ]; then
   pat=$(printf '%s' "${COMPONENTS:-nothing-at-all}" | tr ',' '|')
   files=$({ grep -lE "(^|[^A-Za-z0-9_])($pat)/" tests/unit/t*.nim tests/integration/t*.nim tests/contract/t*.nim || true
-            for t in $(printf '%s' "${CHANGED_TESTS:-}" | tr ',' ' '); do [ -f "$t" ] && echo "$t"; done; } | grep -v -e tm1skeleton -e thsperf | sort -u || true)
+            for t in $(printf '%s' "${CHANGED_TESTS:-}" | tr ',' ' '); do [ -f "$t" ] && echo "$t"; done; } | grep -v -e thsperf | sort -u || true)
   [ -n "$files" ] || { echo "no test imports what changed: none is run"; exit 0; }
   echo "the tests that import what changed:"; echo "$files"
 fi
