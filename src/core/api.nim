@@ -978,23 +978,24 @@ proc serveProfile(uri: string; qpos: int): bool =
   elif getMethod() == "PUT":
     let j = try: parseJson(getBody()) except JsonParsingError: nil
     if j == nil or j.kind != JObject:
-      problem(Http400, "invalid_request", "a JSON object with any of infra_retries, log_max_bytes, log_spool_bytes, log_hold_timeout, liveness_timeout, pod_limit, job_pod_limit_percent, runs_per_conductor, conductor_min is required")
+      problem(Http400, "invalid_request", "a JSON object with any of infra_retries, log_max_bytes, log_spool_bytes, log_hold_timeout, liveness_timeout, capacity_timeout, pod_limit, job_pod_limit_percent, runs_per_conductor, conductor_min is required")
       return true
     let cur = coreRef.getProfileSettings(profileId)
     var s = ProfileSettings(infraRetries: cur["infra_retries"].getInt, logMaxBytes: cur["log_max_bytes"].getBiggestInt,
-                            livenessTimeout: cur["liveness_timeout"].getInt, logSpoolBytes: cur["log_spool_bytes"].getBiggestInt,
+                            livenessTimeout: cur["liveness_timeout"].getInt, capacityTimeout: cur["capacity_timeout"].getInt, logSpoolBytes: cur["log_spool_bytes"].getBiggestInt,
                             logHoldTimeout: cur["log_hold_timeout"].getInt, podLimit: cur["pod_limit"].getInt,
                             jobPodLimitPercent: cur["job_pod_limit_percent"].getInt, runsPerConductor: cur["runs_per_conductor"].getInt,
                             conductorMin: cur["conductor_min"].getInt, artifactQuotaBytes: cur["artifact_quota_bytes"].getBiggestInt,
                             artifactRetentionDays: cur["artifact_retention_days"].getInt, cacheQuotaBytes: cur["cache_quota_bytes"].getBiggestInt,
                             cacheRetentionDays: cur["cache_retention_days"].getInt, auditVariables: cur["audit_variables"].getStr)
-    for k in ["artifact_quota_bytes", "artifact_retention_days", "cache_quota_bytes", "cache_retention_days", "infra_retries", "log_max_bytes", "liveness_timeout", "log_spool_bytes", "log_hold_timeout", "pod_limit", "job_pod_limit_percent", "runs_per_conductor", "conductor_min"]:
+    for k in ["artifact_quota_bytes", "artifact_retention_days", "cache_quota_bytes", "cache_retention_days", "infra_retries", "log_max_bytes", "liveness_timeout", "capacity_timeout", "log_spool_bytes", "log_hold_timeout", "pod_limit", "job_pod_limit_percent", "runs_per_conductor", "conductor_min"]:
       if j.hasKey(k) and j[k].kind != JInt:
         problem(Http400, "invalid_request", k & " must be an integer")
         return true
     if j.hasKey("infra_retries"): s.infraRetries = j["infra_retries"].getInt
     if j.hasKey("log_max_bytes"): s.logMaxBytes = j["log_max_bytes"].getBiggestInt
     if j.hasKey("liveness_timeout"): s.livenessTimeout = j["liveness_timeout"].getInt
+    if j.hasKey("capacity_timeout"): s.capacityTimeout = j["capacity_timeout"].getInt
     if j.hasKey("log_spool_bytes"): s.logSpoolBytes = j["log_spool_bytes"].getBiggestInt
     if j.hasKey("log_hold_timeout"): s.logHoldTimeout = j["log_hold_timeout"].getInt
     if j.hasKey("pod_limit"): s.podLimit = j["pod_limit"].getInt

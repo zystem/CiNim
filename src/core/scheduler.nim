@@ -6,7 +6,7 @@
 ## path. The watchdog (watchdogPass) enforces liveness_timeout, unwantedPods tells the controller which Pods to remove, and
 ## renderCoreMetrics / componentsJson serve /metrics and /api/v1/components.
 
-import std/[json, os, strutils, times, atomics, httpclient, uri, sequtils, tables]
+import std/[json, os, strutils, times, atomics, httpclient, uri, sequtils, tables, sets]
 import protobuf_serialization
 import protobuf_serialization/files/type_generator
 import common/[rqlite, states, shimstate, memstats, ctrlauth, luaapi, conductorplan, stepenv, scriptsource, bytestr]
@@ -38,7 +38,7 @@ const
 proc loadSettings*(c: var RqClient; profileId: string): ProfileSettings =
   ## the execution profile's settings (set through the API/UI, D-27, D-29); defaults when the row is missing
   result = defaultSettings()
-  let r = c.query(%*[["SELECT infra_retries, log_max_bytes, liveness_timeout, log_spool_bytes, log_hold_timeout, pod_limit, job_pod_limit_percent, runs_per_conductor, conductor_min, artifact_quota_bytes, artifact_retention_days, cache_quota_bytes, cache_retention_days, audit_variables " &
+  let r = c.query(%*[["SELECT infra_retries, log_max_bytes, liveness_timeout, log_spool_bytes, log_hold_timeout, pod_limit, job_pod_limit_percent, runs_per_conductor, conductor_min, artifact_quota_bytes, artifact_retention_days, cache_quota_bytes, cache_retention_days, audit_variables, capacity_timeout " &
     "FROM execution_profiles WHERE id = ?", profileId]])
   let vals = r["results"][0]{"values"}
   if vals != nil and vals.len > 0:
@@ -56,6 +56,7 @@ proc loadSettings*(c: var RqClient; profileId: string): ProfileSettings =
     result.cacheQuotaBytes = vals[0][11].getBiggestInt(0)
     result.cacheRetentionDays = vals[0][12].getInt(0)
     result.auditVariables = vals[0][13].getStr("off")
+    result.capacityTimeout = vals[0][14].getInt(defaultCapacityTimeout)
 
 proc loadPolicy*(c: var RqClient; profileId: string): RetryPolicy =
   result = defaultPolicy()
@@ -432,7 +433,7 @@ proc getProfileSettings*(co: Core; profileId = ""): JsonNode =
   ## What the UI shows and edits; of the profile given (an organisation's) or the shard's default one.
   var c = newRq(co.rqliteUrl)
   let p = loadSettings(c, if profileId.len > 0: profileId else: co.profileId)
-  %*{"infra_retries": p.infraRetries, "log_max_bytes": p.logMaxBytes, "liveness_timeout": p.livenessTimeout,
+  %*{"infra_retries": p.infraRetries, "log_max_bytes": p.logMaxBytes, "liveness_timeout": p.livenessTimeout, "capacity_timeout": p.capacityTimeout,
      "log_spool_bytes": p.logSpoolBytes, "log_hold_timeout": p.logHoldTimeout,
      "pod_limit": p.podLimit, "job_pod_limit_percent": p.jobPodLimitPercent,
      "runs_per_conductor": p.runsPerConductor, "conductor_min": p.conductorMin,
@@ -443,9 +444,9 @@ proc setProfileSettings*(co: Core; s: ProfileSettings; profileId = "") =
   var c = newRq(co.rqliteUrl)
   discard c.execute(%*[["UPDATE execution_profiles SET infra_retries = ?, log_max_bytes = ?, liveness_timeout = ?, " &
     "log_spool_bytes = ?, log_hold_timeout = ?, pod_limit = ?, job_pod_limit_percent = ?, runs_per_conductor = ?, conductor_min = ?, " &
-    "artifact_quota_bytes = ?, artifact_retention_days = ?, cache_quota_bytes = ?, cache_retention_days = ?, audit_variables = ? WHERE id = ?",
+    "artifact_quota_bytes = ?, artifact_retention_days = ?, cache_quota_bytes = ?, cache_retention_days = ?, audit_variables = ?, capacity_timeout = ? WHERE id = ?",
     s.infraRetries, s.logMaxBytes, s.livenessTimeout, s.logSpoolBytes, s.logHoldTimeout, s.podLimit, s.jobPodLimitPercent, s.runsPerConductor, s.conductorMin,
-    s.artifactQuotaBytes, s.artifactRetentionDays, s.cacheQuotaBytes, s.cacheRetentionDays, s.auditVariables,
+    s.artifactQuotaBytes, s.artifactRetentionDays, s.cacheQuotaBytes, s.cacheRetentionDays, s.auditVariables, s.capacityTimeout,
     (if profileId.len > 0: profileId else: co.profileId)]])
   kickProfile(if profileId.len > 0: profileId else: co.profileId)    # a raised limit may let waiting steps go
 
@@ -779,10 +780,21 @@ proc watchdogPass*(c: var RqClient; profileId: string; coreStartedAt: int64) =
     discard pruneOutbox(c, now)
   c.settle(now)       # locks of jobs: what a run that has ended held is let go, and the lists are looked at (core/joblocks.nim)
   # the profile of a step is that of its run's organisation (SHD-007): its liveness_timeout and retry policy
-  let r = c.query(%*[["SELECT s.run_id, s.ordinal, s.attempt, s.state, s.claimed_at / 1000, COALESCE(r.profile_id, '') " &
-    "FROM steps s LEFT JOIN runs r ON r.id = s.run_id WHERE s.state IN (?, ?)", protoName(ssStarting), protoName(ssRunning)]])
+  let r = c.query(%*[["SELECT s.run_id, s.ordinal, s.attempt, s.state, s.claimed_at / 1000, COALESCE(r.profile_id, ''), COALESCE(a.pod_reason, ''), COALESCE(a.pod_message, '') " &
+    "FROM steps s LEFT JOIN runs r ON r.id = s.run_id LEFT JOIN step_attempts a ON a.run_id = s.run_id AND a.ordinal = s.ordinal AND a.attempt = s.attempt " &
+    "WHERE s.state IN (?, ?)", protoName(ssStarting), protoName(ssRunning)]])
   let rows = r["results"][0]{"values"}
   if rows == nil: return
+  # a wait for room leads somewhere only while a step of the same run is running (it ends and frees room); and the last end of a step of the run, which a Pod that waits for room with
+  # nothing of its run running is timed from (core/liveness.nim)
+  var busyRuns: HashSet[string]
+  for row in rows:
+    if row[3].getStr == protoName(ssRunning): busyRuns.incl row[0].getStr
+  var lastEnd = initTable[string, int64]()
+  let ends = c.query(%*[["SELECT run_id, MAX(finished_at) / 1000 FROM steps WHERE finished_at > 0 AND run_id IN (SELECT run_id FROM steps WHERE state = ?) GROUP BY run_id",
+                         protoName(ssStarting)]])["results"][0]{"values"}
+  if ends != nil:
+    for e in ends: lastEnd[e[0].getStr] = e[1].getBiggestInt
   for row in rows:
     let rowProfile = if row[5].getStr.len > 0: row[5].getStr else: profileId
     let sm = shimGet(row[0].getStr, row[1].getInt, row[2].getInt)        # the state of the shim is in the memory of the core (core/shimmem.nim): empty after a restart, which `coreStartedAt` makes up for
@@ -792,16 +804,23 @@ proc watchdogPass*(c: var RqClient; profileId: string; coreStartedAt: int64) =
     # The shim's heartbeats (a log batch every 5 s) are not written to rqlite (RUN-002): the database holds the time of its last *event*, which for a command
     # that runs a long time is the start. The heartbeats are in the component registry, in memory, and count as signs of life too (RUN-016, RUN-017).
     let heartbeat = int64(registryLastSeen("shim", row[0].getStr & "/" & $row[1].getInt & "/" & $row[2].getInt))
-    let verdict = liveness.judge(StepLiveness(state: st, claimedAt: row[4].getBiggestInt, shimN: sm.n,
-                                              shimSeenAt: max(sm.seenAt, heartbeat)), now, coreStartedAt, settings.livenessTimeout)
+    # a Pod that waits for room (the scheduler: Insufficient cpu, memory...) is not one that failed to start: it stays in the queue of Kubernetes, which places the Pods that fit and the
+    # others as the running ones end, and has its own bound (core/liveness.nim)
+    let verdict = liveness.judge(StepLiveness(state: st, claimedAt: row[4].getBiggestInt, shimN: sm.n, shimSeenAt: max(sm.seenAt, heartbeat),
+                                              waitingForCapacity: st == ssStarting and waitsForCapacity(row[6].getStr, row[7].getStr),
+                                              runBusy: row[0].getStr in busyRuns, runProgressAt: lastEnd.getOrDefault(row[0].getStr)),
+                                 now, coreStartedAt, settings.livenessTimeout, settings.capacityTimeout)
     var stoppedFromOutside = false
     if verdict == lOk and sm.phase == "done" and now - sm.seenAt >= terminatedGrace:
       let sh = try: fromJson(parseJson(sm.json)) except CatchableError: none(ShimState)
       stoppedFromOutside = sh.isSome and sh.get.reason == "terminated"
     if verdict == lOk and not stoppedFromOutside: continue
-    let reason = if verdict == lStartTimeout: "start_timeout" else: "outcome_unknown"
+    let reason = case verdict
+      of lStartTimeout: "start_timeout"
+      of lCapacityTimeout: "capacity_timeout"
+      else: "outcome_unknown"
     echo "core: step ", row[0].getStr, "/", row[1].getInt, " attempt ", row[2].getInt, ": ", reason,
-         " (no sign of life for over ", settings.livenessTimeout, " s)"
+         (if verdict == lCapacityTimeout: " (no room for its Pod for over " & $settings.capacityTimeout & " s)" else: " (no sign of life for over " & $settings.livenessTimeout & " s)")
     applyTransition(c, policy, PodTransition(step: StepRef(run_id: row[0].getStr, seq: uint32(row[1].getInt), attempt: uint32(row[2].getInt)),
                                              state: STEP_STATE_LOST, exit_code: -1, termination_reason: reason))
 
