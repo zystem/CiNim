@@ -439,6 +439,20 @@ suite "CLAUDE.md rules: the repository keeps them":
         if lock.hasKey(name): check lock[name]["version"].getStr == ask.split(" == ")[1].strip     # a version asked for exactly is the one that is locked
       else: check false              # a form of `requires` that this test does not read: teach it
     check asked > 5
+  test "docs/database.md M10: the status line and section 12.4 agree that the migration is complete, with a date and the list of what a decision struck":
+    let lines = readFile(root() / "docs" / "database.md").splitLines
+    let header = lines[2]
+    var closing = ""
+    var inSection = false
+    for l in lines:
+      if l.startsWith("### 12.4"): inSection = true; continue
+      if inSection and l.startsWith("## "): break
+      if inSection and l.startsWith("**The migration is complete"): closing = l
+    check "The migration is not complete" notin header
+    check "The migration is complete" in header
+    check closing.len > 0
+    check closing.contains(re"\(20[0-9]{2}-[0-9]{2}-[0-9]{2}\)")
+    check "struck by a decision" in closing
   test "the files that a visitor of the repository looks for are there (the community profile of GitHub)":
     for f in ["README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "GOVERNANCE.md", "DCO.md", "CHANGELOG.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/workflows/dco.yml"]:
       check fileExists(root() / f)

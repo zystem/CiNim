@@ -2,7 +2,7 @@
 ## is needed here, `tests/integration/tschemav1.nim` runs it through rqlite). A table that breaks a rule, or has no row in the table of section 5.10, fails here.
 import std/[unittest, strutils, sets, tables, os, json]
 import db_connector/db_sqlite
-import core/[schema, schemav1, schemav2, schemav3, schemav4, schemav5, schemav6, schemav7, schemav8, schemav11]
+import core/[schema, schemav1]
 
 const
   # the tables of the shard itself: no `tenant_id` (docs/database.md, principle 7). `organizations` has the id of the tenant as its key; a user, a role and the key of the vault belong to the
@@ -11,18 +11,12 @@ const
   timeNames = ["at", "since", "not_before", "approval_deadline"]    ## besides the names that end in `_at` or `_until`
 
 proc fresh(): DbConn =
+  ## schema v1 and every step after it, as `migrate` applies them (core/schema.nim: `migrations`; the columns of a step first, then its statements): the rules of the schema hold for each step,
+  ## and a step that is added is under them without a line here (the list was written out by hand before, and left out steps 9, 10 and 12)
   result = open(":memory:", "", "", "")
-  for st in v1.statements: result.exec(sql(st))
-  for st in v2.statements: result.exec(sql(st))          # the steps that follow schema v1 (core/schemav2.nim, schemav3.nim): the rules of the schema hold for them too
-  for st in v3.statements: result.exec(sql(st))
-  for col in v4.addColumns: result.exec(sql("ALTER TABLE " & col.table & " ADD COLUMN " & col.column & " " & col.definition))
-  for st in v4.statements: result.exec(sql(st))
-  for st in v5.statements: result.exec(sql(st))
-  for col in v6.addColumns: result.exec(sql("ALTER TABLE " & col.table & " ADD COLUMN " & col.column & " " & col.definition))
-  for st in v6.statements: result.exec(sql(st))
-  for st in v7.statements: result.exec(sql(st))
-  for st in v8.statements: result.exec(sql(st))
-  for st in v11.statements: result.exec(sql(st))
+  for m in migrations:
+    for col in m.addColumns: result.exec(sql("ALTER TABLE " & col.table & " ADD COLUMN " & col.column & " " & col.definition))
+    for st in m.statements: result.exec(sql(st))
 
 proc tables(db: DbConn): seq[string] =
   for r in db.getAllRows(sql"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"): result.add r[0]
@@ -121,6 +115,34 @@ suite "NFR-010 schema v1: the rules of docs/database.md, section 4":
     for dead in ["cluster_id", "node_selector", "runtime_class", "storage_class", "network_class", "trust_level"]:
       check db.getValue(sql"SELECT count(*) FROM pragma_table_info('execution_profiles') WHERE name = ?", dead) == "0"
 
+  test "NFR-010 the schema that these rules are checked on is every step of `migrations`: a column or a table of a later step is under the rules too":
+    let db = fresh()
+    var seenSteps = 0
+    var missing: seq[string]
+    for m in migrations:
+      inc seenSteps
+      for col in m.addColumns:
+        var cols: seq[string]
+        for r in db.getAllRows(sql("SELECT name FROM pragma_table_info('" & col.table & "')")): cols.add r[0]
+        var dropped = false          # a column that a later step drops (step 5 drops `runs.status_sent`, which step 4 added) is not there at the end
+        for later in migrations:
+          if later.version > m.version:
+            for st in later.statements:
+              if st.contains("ALTER TABLE " & col.table & " DROP COLUMN " & col.column): dropped = true
+        if col.column notin cols and not dropped: missing.add "step " & $m.version & ": " & col.table & "." & col.column
+    check missing == newSeq[string]()
+    check seenSteps >= 12
+  test "NFR-010 the text of section 5.10 names the file of every step after schema v1 and of what it changes":
+    var text = ""
+    var inSection = false
+    for line in lines(currentSourcePath.parentDir / ".." / ".." / "docs" / "database.md"):
+      if line.startsWith("### 5.10"): inSection = true; continue
+      if inSection and line.startsWith("| Table"): break
+      if inSection: text.add line & "\n"
+    var unnamed: seq[string]
+    for m in migrations:
+      if m.version >= 2 and ("schemav" & $m.version & ".nim") notin text: unnamed.add "src/core/schemav" & $m.version & ".nim"
+    check unnamed == newSeq[string]()
   test "NFR-010 every table has a row in section 5.10 of docs/database.md (owner, class, term), and every row is a table":
     let docs = docTables()
     var missing, extra: seq[string]
