@@ -83,6 +83,10 @@ suite "NFR-001 the outbox":
 
     test "NFR-001 a row is kept 7 days and never before the slowest enabled sink has passed it; a sink that is off holds nothing":
       discard c.execute(%*[["DELETE FROM audit_sinks"], ["DELETE FROM outbox WHERE topic = 'audit_export'"]])
+      # `pruneOutbox` counts what it deletes in every topic, and the database of a worker is shared by the files that run on it one after another: the runs that other files made from a
+      # repository with a date ten days back (trerun, tsourcebase, ...) left rows of `pr_status` that are due for deletion, and the first count of this test was 2 and those (found 2026-12-21:
+      # 15 of them, the count was 17). The rows of the other topic are cleared first, by the code under test itself, so that the counts below are the audit's own.
+      discard c.pruneOutbox(t0)
       let day = 86400'i64
       for k in 1 .. 4:
         discard c.execute(%*[["INSERT INTO outbox (tenant_id, topic, key, payload, created_at) VALUES ('', 'audit_export', ?, '{}', ?)", "k" & $k & sfx, (t0 - 10 * day + k) * 1000]])

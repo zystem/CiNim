@@ -79,6 +79,17 @@ suite "D-96 syncStatuses":
       co.createRun("return 1", org, prof, @[], groupId = app, source = Source(repository: "https://example.test/app.git", commit: sha, path: ".ci/pipeline.lua", refName: "main"))
     proc sentCount(): int = withLock seenLock: result = seen.len
     proc setState(id, st: string) = discard c.execute(%*[["UPDATE runs SET state = ? WHERE id = ?", st, id]])
+    # The database of a worker is shared by the files that run on it one after another, and `syncStatuses` takes the 50 oldest due rows at a call (as the timer of the core does, which comes
+    # again): the rows that earlier files left (a run of a trigger, a retry or an approval has a repository) stand before ours, and the first call of the first test told them and not ours
+    # (found 2026-12-21: 145 rows of the topic in the database after eleven files; the test failed in the pipeline's Pod, where fewer workers share more files). So the test does what the timer
+    # does: it calls again until nothing is due. What is due at that point is the rows of other files, which tell nobody (the one that set a target cleared it) and go out nowhere.
+    proc drain() =
+      for _ in 0 ..< 20:
+        let due = c.query(%*[["SELECT count(*) FROM outbox WHERE topic = 'pr_status' AND sent_at = 0 AND next_at <= ?", getTime().toUnix() * 1000]])["results"][0]["values"][0][0].getInt
+        if due == 0: return
+        discard syncStatuses(url, getTime().toUnix())
+      doAssert false, "the outbox of the statuses is not empty after 20 calls of 50 rows"
+    drain()
 
     test "a project that tells nobody tells nobody":
       let id = mk()
