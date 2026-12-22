@@ -5,7 +5,7 @@
 # The name of the shard: digits only, up to 16, immutable (SHD-001). Another cluster always means another shard name.
 shard: "001"
 
-# single: one shard in the cluster, its Ingress covers every organisation. multi: many shards, the router lists the organisations (SHD-006).
+# single: no router, the Ingress of the release covers every organisation of its domain; two independent single releases may share a cluster when their shard or their namespacePrefix differs and their domain does (SHD-006). multi: many shards, the router lists the organisations.
 mode: single
 
 # The host name and the path in front of <org>: https://<domain><basePath>
@@ -32,7 +32,7 @@ image:
 # The keys of the transport (gRPC with mutual TLS, docs/shim-grpc.md). By default cert-manager issues them (certManager.enabled): a CA of the shard (a self-signed root and an Issuer on it), the
 # certificate of the core (the name `cinim-core`, which the clients check) and the one client certificate of the controllers, conductors and shims. The core mounts both and hands the client pair
 # on to the organisations (never its own key). cert-manager must be in the cluster (CRDs): install it once per cluster, or set `cert-manager.enabled=true` to have this release install it
-# (one shard per cluster then: its cluster-wide objects collide with a second release).
+# (one release per cluster then: the subchart's own cluster-wide objects collide with a second release; install cert-manager once per cluster for independent installations).
 # The master secret is the core's own (the identities of the controllers are made under it). You do not make it and you do not bring one in: a new shard's core makes it and keeps it in its database sealed
 # by the key of the step secrets (the key service: hsmgate.enabled or secrets.keyService), so a backup of the database is the only backup of it and a restore from it needs nothing else.
 # A certificate is renewed 30 days before it ends. The core reads the files again (tls.reloadSeconds) and restarts its channels with the new ones; the controllers and the conductors are given the new pair by the core.

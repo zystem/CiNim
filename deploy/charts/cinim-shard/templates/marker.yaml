@@ -1,11 +1,11 @@
 {{- if eq .Values.mode "single" }}
-# single mode: a second shard release in the cluster must fail (SHD-006). Its Ingress for the same host and path may be rejected by
-# the ingress controller; independently of that this cluster-scoped object has a fixed name, so a second release that creates it
-# fails with a conflict of ownership.
+# single mode (SHD-006): the same shard installed twice in one cluster must fail. This cluster-scoped object carries the name of the namespace of the release, `<namespacePrefix>-<shard>`, so a second
+# release of the SAME shard that creates it fails with a conflict of ownership in any case (and its Ingress for the same host and path may be rejected by the ingress controller). A release of another
+# shard, or under another namespace prefix, is an independent installation: it shares no cluster-wide name with this one (tests/unit/tchartcoexist.nim) and may live next to it, with a domain of its own.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: cinim-single-mode-marker
+  name: {{ include "cinim-shard.expectedNs" . }}-single-mode-marker
   labels:
     {{- include "cinim-shard.labels" . | nindent 4 }}
 rules: []
