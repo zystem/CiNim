@@ -22,6 +22,7 @@ return ci.pipeline({
     REGISTRY_INSECURE = ci.bool{default = true},
     REGISTRY_LOGIN = ci.bool{default = false},                                        -- log in with the secret REGISTRY_DOCKER_CONFIG to push the worker image
     PULL_REGISTRY = ci.string{default = "", max_length = 200},                        -- the name the nodes pull the image from; empty: the same as REGISTRY
+    IMAGE = ci.string{default = "", max_length = 300},                                -- a worker image that exists (host/name:tag); empty: `fuzz-go:<hash>` is looked for in REGISTRY and made when missing (that needs REGISTRY_LOGIN, which only a run on a protected ref may use)
   },
   main = function(run)
     local p = run.params
@@ -31,17 +32,21 @@ return ci.pipeline({
     local name = p.NAME
     if name == "" then name = p.REPO:gsub("/+$", ""):gsub("%.git$", ""):match("([^/]+)$") or "repository" end
     -- 1. the worker image, once for as long as its Dockerfile stays the same
-    local hash
-    ci.single['k']{ image = GIT, profile = "build", workspace = "isolated", body = function(j)
-      j:checkout{ url = self_repo, ref = self_ref }
-      hash = j:run(step.sh['1']{ cmd = "sha256sum src/tools/image/Dockerfile.fuzzgo | cut -c1-16 | sed 's/^/HASH=/' >> \"$CICD_OUTPUT\"" }).outputs.HASH
-      if not hash or #hash < 16 then error("no hash of tools/image/Dockerfile.fuzzgo") end
-      j:image({ name = "fuzz-go", registry = p.REGISTRY, dockerfile = "tools/image/Dockerfile.fuzzgo", tag = hash, insecure = p.REGISTRY_INSECURE, login = p.REGISTRY_LOGIN,
-                skip_if_present = true })
-    end }
+    local image = p.IMAGE
+    if image == "" then
+      local hash
+      ci.single['k']{ image = GIT, profile = "build", workspace = "isolated", body = function(j)
+        j:checkout{ url = self_repo, ref = self_ref }
+        hash = j:run(step.sh['1']{ cmd = "sha256sum src/tools/image/Dockerfile.fuzzgo | cut -c1-16 | sed 's/^/HASH=/' >> \"$CICD_OUTPUT\"" }).outputs.HASH
+        if not hash or #hash < 16 then error("no hash of tools/image/Dockerfile.fuzzgo") end
+        j:image({ name = "fuzz-go", registry = p.REGISTRY, dockerfile = "tools/image/Dockerfile.fuzzgo", tag = hash, insecure = p.REGISTRY_INSECURE, login = p.REGISTRY_LOGIN,
+                  skip_if_present = true })
+      end }
+      image = pull .. "/fuzz-go:" .. hash
+    end
     -- 2. the run
     local prefix = "fuzz-" .. name .. "-corpus-"
-    ci.single['f']{ image = pull .. "/fuzz-go:" .. hash, profile = "build", workspace = "isolated", timeout = tostring(p.SECONDS + 1500) .. "s", body = function(j)
+    ci.single['f']{ image = image, profile = "build", workspace = "isolated", timeout = tostring(p.SECONDS + 1500) .. "s", body = function(j)
       j:checkout{ url = p.REPO, ref = p.REF, image = GIT }
       j:run(step.cache_restore['c1']{ keys = { prefix .. "none", prefix } })        -- the first key is exact (none matches), the other is a prefix: the latest corpus
       local r = j:run(step.sh['f1']{ cmd = FUZZ_ARGS, env = { FUZZ_SECONDS = tostring(p.SECONDS) }, ignore_failure = true })
