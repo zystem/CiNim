@@ -69,9 +69,15 @@ helm install cinim-001 deploy/charts/cinim-shard -n cinim-001 \
   --set domain=ci.example.com
 ```
 
-Quote the shard name (`--set-string`, `"001"` in a values file): YAML reads an unquoted `001` as a number and the chart rejects it. A second
-release in the cluster is refused: in `single` mode the chart creates a cluster-scoped marker with a fixed name, and a second `single`
-release fails with a conflict of ownership (and its Ingress for the same host and path is rejected by a validating ingress controller).
+Quote the shard name (`--set-string`, `"001"` in a values file): YAML reads an unquoted `001` as a number and the chart rejects it. The same
+shard released twice in a cluster is refused: in `single` mode the chart creates a cluster-scoped marker named
+`<namespacePrefix>-<shard>-single-mode-marker`, and a second release of that shard fails with a conflict of ownership (and its Ingress for the
+same host and path is rejected by a validating ingress controller).
+
+**Two independent installations in one cluster** (for example a stable one and one for development; SHD-006, 2026-12-22): give the second release another shard
+(`--set-string shard=002`, namespace `cinim-002`) or another namespace prefix (`--set-string namespacePrefix=cinim-stable`, namespace `cinim-stable-001`), and a `domain` of its own. Every
+cluster-wide object of a release carries the name of its namespace, so the two share none; they share the cluster's cert-manager (install it once per cluster, not as the subchart
+`cert-manager.enabled`, whose objects do collide) and its ingress controller. `tests/unit/tchartcoexist.nim` checks the names. Not run: two releases installed side by side in a cluster.
 
 The persistent volumes of the subcharts use the cluster's default StorageClass. Without a default one set the classes:
 
