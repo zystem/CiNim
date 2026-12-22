@@ -1,0 +1,72 @@
+## .ci/fuzz.lua, the fuzz pipeline that every repository with `tools/fuzz.py` is run by (docs/fuzzing.md), run against a host that answers the steps by what they are:
+## the order of the steps, that the results are put as artifacts also when the fuzzing failed and only then does the run fail with the code of `tools/fuzz.py`, that a corpus is saved
+## under a key that is new for every run, that a worker image that was named is not looked for and one that was not named is.
+import std/[unittest, options, strutils, os]
+import executor/[sandbox, journal, replay]
+
+let script = readFile(if fileExists(".ci/fuzz.lua"): ".ci/fuzz.lua" else: currentSourcePath().parentDir.parentDir.parentDir / ".ci" / "fuzz.lua")
+
+type Seen = object
+  kinds: seq[string]          ## the kind of every host call that was a step, in order
+  cmds: seq[string]           ## the command of every shell step, in order
+  fuzzOpts: string            ## the options the fuzz step was given (its environment)
+  uploads: int                ## steps that were given artifacts to upload
+  saveKey: string             ## the key the corpus is saved under
+  imageBuilt: bool            ## the step of `j:image` that asks whether the image is there
+  status: string
+
+proc runIt(extra: seq[(string, string)]; fuzzCode: int; now: string): Seen =
+  var res = Seen()
+  proc host(seq: int; kind, payload: string): Option[string] =
+    if kind == "now": return some(now)
+    if kind.startsWith("job_"): res.kinds.add kind
+    if kind == "job_sh":
+      let parts = payload.split('\t')
+      let cmd = parts[^1]
+      res.cmds.add cmd
+      let at = payload.find("\"mode\":\"save\"")         # the step of `step.cache_save`: its options say the key
+      if at >= 0:
+        let k = payload.rfind("\"key\":\"", 0, at)
+        res.saveKey = payload[k + 7 ..< payload.find('"', k + 7)]
+      if "tools/fuzz.py" in cmd:
+        res.fuzzOpts = parts[3]
+        return some($fuzzCode & "\n")
+      if "ls -lR out" in cmd and "artifacts" in parts[3]: inc res.uploads
+      if "ACTION=" in cmd and "$CICD_OUTPUT" in cmd: res.imageBuilt = true; return some("0\nACTION=present\nDIGEST=sha256:" & "a".repeat(64) & "\n")
+      if "mirror.git" in cmd: return some("0\nSHA=" & "c".repeat(40) & "\nFETCHED=no\n")
+      if "sha256sum" in cmd: return some("0\nHASH=0123456789abcdef\n")
+    some("0\n")
+  var sb = newSandbox()
+  var j: Journal
+  var params = @[("REPO", "https://github.com/x/proj.git"), ("REGISTRY", "r:5000"), ("@source.repository", "https://x/ci.git"), ("@source.commit", "c".repeat(40)),
+                 ("@source.path", ".ci/fuzz.lua")]
+  params.add extra
+  let r = execute(sb, j, script, host, runId = "fuzz", params = params)
+  res.status = $r.status & (if r.message.len > 0: ": " & r.message else: "")
+  res
+
+suite "the fuzz pipeline .ci/fuzz.lua":
+  test "a run that passes: the fuzz step is `tools/fuzz.py` with the seconds, the results are uploaded, the run is done":
+    let s = runIt(@[("IMAGE", "r:5000/fuzz-go:x")], 0, "1797975526")
+    check s.status.startsWith("esDone")
+    var fuzz = -1
+    for i, c in s.cmds:
+      if "tools/fuzz.py" in c: fuzz = i
+    check fuzz >= 0
+    check "--corpus corpus" in s.cmds[fuzz] and "--junit out/junit.xml" in s.cmds[fuzz] and "--crashes out/crashes" in s.cmds[fuzz] and "--cache cache" in s.cmds[fuzz]
+    check "\"FUZZ_SECONDS\":\"600\"" in s.fuzzOpts
+    check s.uploads == 1
+  test "a failed fuzzing does not stop the upload of what it found, and the run then fails with its code":
+    let s = runIt(@[("IMAGE", "r:5000/fuzz-go:x"), ("SECONDS", "90")], 1, "1797975526")
+    check s.uploads == 1                                           # the upload step ran after the failure
+    check "ended with code 1" in s.status
+    check "\"FUZZ_SECONDS\":\"90\"" in s.fuzzOpts
+  test "the key of the saved corpus has the time in it: two runs of one commit on one day do not meet in one key":
+    let a = runIt(@[("IMAGE", "r:5000/fuzz-go:x")], 0, "1797975526")
+    let b = runIt(@[("IMAGE", "r:5000/fuzz-go:x")], 0, "1797975770")
+    check a.saveKey.startsWith("fuzz-proj-corpus-") and b.saveKey.startsWith("fuzz-proj-corpus-")
+    check a.saveKey.endsWith("-1797975526") and b.saveKey.endsWith("-1797975770")
+    check a.saveKey != b.saveKey
+  test "a worker image that is named is not looked for; one that is not named is looked for by the hash of its Dockerfile":
+    check not runIt(@[("IMAGE", "r:5000/fuzz-go:x")], 0, "1").imageBuilt
+    check runIt(@[], 0, "1").imageBuilt
