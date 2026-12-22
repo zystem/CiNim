@@ -147,7 +147,7 @@ for log in $(cat build/test-logs/failed.txt 2>/dev/null); do echo "=== $log"; ta
 exit $rc
 ]]
 
--- Rolling the core out is helm's: both releases at the new tag, atomic and waiting for the readiness probes of the Pods (/readyz of the core and of the module); if either fails both are
+-- Rolling the core out is helm's: both releases (the shard only, when STORAGE_RELEASE is empty) at the new tag, atomic and waiting for the readiness probes of the Pods (/readyz of the core and of the module); if either fails both are
 -- brought back to the revision they had. The controllers and the conductors follow the core by themselves: the core replaces a controller of another image and drains a conductor of another image (D-62).
 -- The subcharts of the shard chart (rqlite, VictoriaLogs) are not in the repository (their archives are ignored by git) and the deploy profile reaches nothing but the API server: a job of the build
 -- profile fetches them once for a lock (`helm dependency build`) and keeps them as a cache of the organisation, the deploy job restores that.
@@ -172,25 +172,29 @@ mkdir -p src/deploy/charts/cinim-shard/charts
 cp -r charts-cache/. src/deploy/charts/cinim-shard/charts/               # the subcharts that the job of the build profile fetched
 cd src
 revision() { helm history "$1" -n "$NAMESPACE" --max 1 -o json | jq -r '.[0].revision'; }
-shard_was=$(revision "$RELEASE"); storage_was=$(revision "$STORAGE_RELEASE")
+# STORAGE_RELEASE empty: the storage service is not a release of this namespace (a blobgate outside the cluster), so nothing of it is upgraded, rolled back or waited for
+shard_was=$(revision "$RELEASE"); storage_was=""
+[ -z "${STORAGE_RELEASE:-}" ] || storage_was=$(revision "$STORAGE_RELEASE")
 back() {
-  echo "the rollout failed: bringing both releases back (shard revision $shard_was, storage revision $storage_was)" >&2
-  helm rollback "$STORAGE_RELEASE" "$storage_was" -n "$NAMESPACE" --wait --timeout 5m || true
+  echo "the rollout failed: bringing the releases back (shard revision $shard_was${STORAGE_RELEASE:+, storage revision $storage_was})" >&2
+  [ -z "${STORAGE_RELEASE:-}" ] || helm rollback "$STORAGE_RELEASE" "$storage_was" -n "$NAMESPACE" --wait --timeout 5m || true
   helm rollback "$RELEASE" "$shard_was" -n "$NAMESPACE" --wait --timeout 5m || true
   exit 1
 }
 # the repository is set too: the values a release was made with can name a registry that is gone (the storage release did), and `--reset-then-reuse-values` keeps them
 # the storage service is blobgate (the image ghcr.io/zystem/blobgate and the chart kept in deploy/charts/cinim-storage/charts, both at the version the chart names): it is not built here, the release is only brought to the chart of this commit
-helm upgrade "$STORAGE_RELEASE" deploy/charts/cinim-storage -n "$NAMESPACE" --reset-then-reuse-values --atomic --wait --timeout 10m || back
+[ -z "${STORAGE_RELEASE:-}" ] || helm upgrade "$STORAGE_RELEASE" deploy/charts/cinim-storage -n "$NAMESPACE" --reset-then-reuse-values --atomic --wait --timeout 10m || back
 helm upgrade "$RELEASE" deploy/charts/cinim-shard -n "$NAMESPACE" --reset-then-reuse-values --set image.repository="$pull/cinim" --set image.tag="$IMAGE_TAG" --atomic --wait --timeout 10m || back
 # what runs now: the core is at the tag, and the core and the storage service are ready
 img=$(kubectl get deploy cinim-core -o jsonpath='{.spec.template.spec.containers[0].image}')
 case "$img" in *":$IMAGE_TAG") ;; *) echo "cinim-core runs $img, not $IMAGE_TAG" >&2; back;; esac
-for d in cinim-core cinim-storage; do
+for d in cinim-core ${STORAGE_RELEASE:+cinim-storage}; do
   ready=$(kubectl get deploy "$d" -o jsonpath='{.status.readyReplicas}')
   [ "${ready:-0}" -ge 1 ] || { echo "$d has no ready replica" >&2; back; }
 done
-echo "rolled out $IMAGE_TAG: shard revision $(revision "$RELEASE"), storage revision $(revision "$STORAGE_RELEASE")"
+storage_now=""
+[ -z "${STORAGE_RELEASE:-}" ] || storage_now=", storage revision $(revision "$STORAGE_RELEASE")"
+echo "rolled out $IMAGE_TAG: shard revision $(revision "$RELEASE")$storage_now"
 ]]
 
 -- D-82: what a commit changes, and so what is done. The components are the directories of src/ and each is made of itself and what it imports (tests/unit/tboundaries.nim keeps this table equal to the
@@ -274,7 +278,7 @@ return ci.pipeline({
     REF = ci.string{default = "main", max_length = 100, pattern = "[%w%._%-/]+"},     -- a branch, a tag or a SHA; the same
     NAMESPACE = ci.string{default = "cinim-001", max_length = 63},                    -- the namespace of the shard that is rolled out
     RELEASE = ci.string{default = "cinim-001", max_length = 53},                      -- the Helm release of the shard
-    STORAGE_RELEASE = ci.string{default = "cinim-storage", max_length = 53},          -- the Helm release of the storage module
+    STORAGE_RELEASE = ci.string{default = "cinim-storage", max_length = 53},          -- the Helm release of the storage module; empty: the storage service is outside this namespace (a blobgate of its own), nothing of it is rolled out
     BUILD = ci.bool{default = true},
     TEST = ci.bool{default = true},
     ASAN = ci.bool{default = false},                                                  -- the files of the push channel under AddressSanitizer (a schedule trigger sets it for the nightly run); needs vm.mmap_rnd_bits <= 28 on the nodes
