@@ -1,0 +1,121 @@
+# Two independent installations of the chart `cinim-shard` in one cluster: a stable one (the builds run in it; it is moved to a new version by hand, here) and one for active
+# development (the self-build of CiNim rolls out into it). SHD-006: they differ in the shard (the namespace is `cinim-<shard>`) and in the domain, and share no cluster-wide name.
+# Nothing private is written here: the addresses, domains and the registry come from a file of state values that is kept outside the repository.
+#
+#   Before the first sync, for each release, in its namespace (never printed, see docs/deployment.md "The storage service" and "The backup of rqlite"):
+#     Secret cinim-admin           key token                       the token of the administrator of the shard
+#     Secret cinim-storage-token   key token                       the secret of the shard's tenant in the storage service (blobgate)
+#     Secret cinim-rqlite-backup   keys accessKeyId, secretAccessKey  the tenant, and what `blobgate s3-key <tenant> <secret>` prints as the secret key
+#   Look first (nothing is installed):
+#     helmfile --kube-context <context> -f deploy/examples/helmfile/helmfile.yaml.gotmpl --state-values-file <state.yaml> diff      (or `template`)
+#   Install or move to the versions of the state file:
+#     helmfile --kube-context <context> -f deploy/examples/helmfile/helmfile.yaml.gotmpl --state-values-file <state.yaml> sync
+#
+# The state file (YAML), what it holds:
+#   imageRepository, imageTag       the image of the core (the other images follow by the chart); the stable release is moved by changing imageTag here
+#   storageUrl, storageDirectUrl, s3Endpoint, backupBucket    the storage service (blobgate) as the Pods of the shard reach it, its S3 door and the store the backup of rqlite goes to
+#   buildEgress                     a list of NetworkPolicy egress rules for the build profile: the registry, and the port of the storage service for shims
+#                                   (the rule of the direct transfer is made for a storage service inside the cluster only)
+#   webhooksAllowedHosts, storageClass
+#   releases.<name>: namespace, shard (digits), domain, rqliteCpu and rqliteMemory (the requests of each rqlite node: the chart's own are 1 CPU and 512Mi, which a stable
+#                   installation keeps; a development one on a full cluster may ask less), vlogsIngress (hosts of the log nodes, or empty)
+helmDefaults:
+  kubeContext: {{ .StateValues.kubeContext | required "kubeContext is required in the state values" }}
+  wait: true
+  atomic: true
+  timeout: 900
+  createNamespace: false
+
+releases:
+{{- range $name, $r := .StateValues.releases }}
+  - name: {{ $name }}
+    namespace: {{ $r.namespace }}
+    chart: ../../charts/cinim-shard
+    values:
+      - shard: {{ $r.shard | quote }}
+        domain: {{ $r.domain }}
+        image:
+          repository: {{ $.StateValues.imageRepository }}
+          tag: {{ $.StateValues.imageTag | quote }}
+          pullPolicy: IfNotPresent
+        ingress:
+          className: nginx
+        auth:
+          adminTokenSecret: cinim-admin
+        hsmgate:
+          enabled: true
+        storage:
+          url: {{ $.StateValues.storageUrl }}
+          directUrl: {{ $.StateValues.storageDirectUrl }}
+          tokenSecret:
+            name: cinim-storage-token
+            key: token
+        build:
+          enabled: true
+          memoryLimit: 12Gi
+          egress: {{ $.StateValues.buildEgress | toYaml | nindent 12 }}
+        deploy:
+          enabled: true
+          kubeApiServer: true
+        cache:
+          quota: 5368709120
+        controller:
+          stateStorageClass: {{ $.StateValues.storageClass }}
+        organizations:
+          purgeGrace: 86400
+        metrics:
+          monitor:
+            enabled: true
+            interval: 10s
+            operator: victoriametrics
+        status:
+          uiUrl: http://{{ $r.domain }}/ui
+        ui:
+          enabled: true
+        webhooks:
+          allowedHosts: {{ $.StateValues.webhooksAllowedHosts | quote }}
+        rqliteUrl: http://rqlite-v1
+        rqlite:
+          fullnameOverride: rqlite-v1
+          replicaCount: 3
+          persistence:
+            size: 2Gi
+            storageClassName: {{ $.StateValues.storageClass }}
+          resources:
+            requests: {cpu: {{ $r.rqliteCpu | quote }}, memory: {{ index $r "rqliteMemory" | default "512Mi" | quote }}}
+            limits: {memory: 1Gi}
+          topologySpreadConstraints:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: voter
+                  app.kubernetes.io/instance: {{ $name }}
+              maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+          config:
+            backup:
+              storage:
+                endpoint: {{ $.StateValues.s3Endpoint }}
+                bucket: {{ $.StateValues.backupBucket }}
+                path: rqlite/{{ $r.shard }}/db.sqlite.gz
+        victorialogs-0:
+          server:
+            persistentVolume: {size: 2Gi, storageClassName: {{ $.StateValues.storageClass }}}
+{{- if $r.vlogsIngress }}
+            ingress:
+              enabled: true
+              ingressClassName: nginx
+              hosts: [{name: {{ index $r.vlogsIngress 0 }}, path: [/], port: http}]
+{{- end }}
+        victorialogs-1:
+          server:
+            persistentVolume: {size: 2Gi, storageClassName: {{ $.StateValues.storageClass }}}
+{{- if $r.vlogsIngress }}
+            ingress:
+              enabled: true
+              ingressClassName: nginx
+              hosts: [{name: {{ index $r.vlogsIngress 1 }}, path: [/], port: http}]
+{{- end }}
+        vlagent:
+          persistentVolume: {size: 2Gi, storageClassName: {{ $.StateValues.storageClass }}}
+{{- end }}
