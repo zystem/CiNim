@@ -4,7 +4,7 @@
 --   1. the worker image (`fuzz-go:<hash of tools/image/Dockerfile.fuzzgo>`) is made when the registry has none;
 --   2. one job: the repository is checked out into `src`, the corpus of the last run is restored (a cache of the organisation named for the repository: the fuzz folders of the targets),
 --      `tools/fuzz.py` runs with the seconds asked for and writes `out/junit.xml` and the crashes under `out/crashes`, the grown corpus is saved under a new key (a cache key is never replaced,
---      docs/cache.md), `out/**` is uploaded as artifacts **also when the fuzzing failed** (an artifact is taken after a step that succeeded, so the upload is a step of its own), and only then
+--      docs/cache.md, and `run.tag` is the same for two runs of one commit on one day, so the time of the save is in the key too), `out/**` is uploaded as artifacts **also when the fuzzing failed** (an artifact is taken after a step that succeeded, so the upload is a step of its own), and only then
 --      does the run fail with the code of `tools/fuzz.py`.
 -- The exit code of `tools/fuzz.py` is the verdict (0 only when no target failed and each ran 90 % of its seconds); no token and no write access to the repository is in the Pod: what a run found
 -- is an artifact that a person takes and turns into a pull request.
@@ -50,7 +50,7 @@ return ci.pipeline({
       j:checkout{ url = p.REPO, ref = p.REF, image = GIT }
       j:run(step.cache_restore['c1']{ keys = { prefix .. "none", prefix } })        -- the first key is exact (none matches), the other is a prefix: the latest corpus
       local r = j:run(step.sh['f1']{ cmd = FUZZ_ARGS, env = { FUZZ_SECONDS = tostring(p.SECONDS) }, ignore_failure = true })
-      j:run(step.cache_save['c2']{ key = prefix .. run.tag, paths = { "corpus" } })
+      j:run(step.cache_save['c2']{ key = prefix .. run.tag .. "-" .. string.format("%d", ci.now()), paths = { "corpus" } })
       j:run(step.sh['a1']{ cmd = "ls -lR out", artifacts = { upload = { "out/**" } }, ignore_failure = true })
       if r.code ~= 0 then error("tools/fuzz.py ended with code " .. tostring(r.code) .. " (out/junit.xml and the crashes are the artifacts of this run)") end
     end }
