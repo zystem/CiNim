@@ -6,10 +6,12 @@
 --      `tools/fuzz.py` runs with the seconds asked for and writes `out/junit.xml` and the crashes under `out/crashes`, the grown corpus is saved under a new key (a cache key is never replaced,
 --      docs/cache.md, and `run.tag` is the same for two runs of one commit on one day, so the time of the save is in the key too), `out/**` is uploaded as artifacts **also when the fuzzing failed** (an artifact is taken after a step that succeeded, so the upload is a step of its own), and only then
 --      does the run fail with the code of `tools/fuzz.py`.
+-- The cache folder is given as an absolute path (the workspace is the current folder of the step): Go refuses a relative GOMODCACHE, and a `tools/fuzz.py` that does not make the path absolute failed on it.
 -- The exit code of `tools/fuzz.py` is the verdict (0 only when no target failed and each ran 90 % of its seconds); no token and no write access to the repository is in the Pod: what a run found
 -- is an artifact that a person takes and turns into a pull request.
 local GIT = "alpine/git:v2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c"
-local FUZZ_ARGS = "python3 -I src/tools/fuzz.py --seconds \"$FUZZ_SECONDS\" --corpus corpus --crashes out/crashes --cache cache --junit out/junit.xml"
+-- --cache is an absolute path (the workspace is the current folder of the step): Go refuses a relative GOMODCACHE, and a `tools/fuzz.py` that does not make the path absolute failed on it (blobgate, 2026-12-23).
+local FUZZ_ARGS = "python3 -I src/tools/fuzz.py --seconds \"$FUZZ_SECONDS\" --corpus corpus --crashes out/crashes --cache \"$PWD/cache\" --junit out/junit.xml"
 
 return ci.pipeline({
   name = "cinim-fuzz",
