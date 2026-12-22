@@ -16,6 +16,8 @@
 #   storageUrl, storageDirectUrl, s3Endpoint, backupBucket    the storage service (blobgate) as the Pods of the shard reach it, its S3 door and the store the backup of rqlite goes to
 #   buildEgress                     a list of NetworkPolicy egress rules for the build profile: the registry, and the port of the storage service for shims
 #                                   (the rule of the direct transfer is made for a storage service inside the cluster only)
+#   deployEgress                    the same for the deploy profile: its Pods restore the mirror of the repository from the cache of the organisation, which is in the storage service, so they
+#                                   need its port for shims too (and have no way to the internet to fetch what the mirror lacks)
 #   webhooksAllowedHosts, storageClass
 #   releases.<name>: namespace, shard (digits), domain, rqliteCpu and rqliteMemory (the requests of each rqlite node: the chart's own are 1 CPU and 512Mi, which a stable
 #                   installation keeps; a development one on a full cluster may ask less), vlogsIngress (hosts of the log nodes, or empty)
@@ -57,6 +59,7 @@ releases:
         deploy:
           enabled: true
           kubeApiServer: true
+          egress: {{ index $.StateValues "deployEgress" | default (list) | toYaml | nindent 12 }}
         cache:
           quota: 5368709120
         controller:
