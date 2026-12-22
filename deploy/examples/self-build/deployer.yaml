@@ -45,6 +45,11 @@ rules:
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles, rolebindings]
     verbs: [get, list, watch, create, update, patch, delete, escalate, bind]
+  # the scrape and alert objects of the shard chart, when the cluster has the operator of VictoriaMetrics or of Prometheus: Helm reads each of them to see what it has to change, and
+  # without the right the rollout stops with "forbidden" (and the atomic rollback with it). Leave the two groups out on a cluster that has neither operator.
+  - apiGroups: [operator.victoriametrics.com, monitoring.coreos.com]
+    resources: [vmservicescrapes, vmrules, servicemonitors, prometheusrules]
+    verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
