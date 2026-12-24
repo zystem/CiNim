@@ -53,7 +53,7 @@ suite "the fuzz pipeline .ci/fuzz.lua":
     for i, c in s.cmds:
       if "tools/fuzz.py" in c: fuzz = i
     check fuzz >= 0
-    check "--corpus corpus" in s.cmds[fuzz] and "--junit out/junit.xml" in s.cmds[fuzz] and "--crashes out/crashes" in s.cmds[fuzz] and "--cache cache" in s.cmds[fuzz]
+    check "--corpus corpus" in s.cmds[fuzz] and "--junit out/junit.xml" in s.cmds[fuzz] and "--crashes out/crashes" in s.cmds[fuzz] and "--cache \"$PWD/cache\"" in s.cmds[fuzz]
     check "\"FUZZ_SECONDS\":\"600\"" in s.fuzzOpts
     check s.uploads == 1
   test "a failed fuzzing does not stop the upload of what it found, and the run then fails with its code":
