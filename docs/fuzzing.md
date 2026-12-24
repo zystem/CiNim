@@ -16,6 +16,8 @@ A `fuzz.py` in the folder `tools` of the repository, with the contract `python3 
 6. `out/**` is uploaded as the artifacts of the run, also when the fuzzing failed (an artifact is taken after a step that succeeded, so the upload is a step of its own).
 7. Only then does the run end `FAILED`, with the code of `fuzz.py` of the repository in its message, when that code was not 0.
 
+**One at a time.** The fuzz job holds the lock `fuzz` of the organisation (D-51, `lock` of a job): the fuzz runs of every repository go one after another, in the order they came, also when they were started at the same time (the weekly triggers all fire at one minute). A run that waits is suspended: it holds no Pod and no place of a conductor, and the other work of the organisation is not held back (the lock is only for jobs with that name). So the fuzzing takes one build Pod's share of the cluster at any time: its CPU limit (4 cores by default, `build.cpuLimit`), which is a sixth of the 24 cores of three workers of 8. The lock is let go also when the fuzzing failed. The Pod is not pinned to a node. **Not run:** two fuzz runs at once on the shard, to see the second wait and go on after the first (the lock itself is tested in `tpipeline` and the order of the steps in `tfuzzpipeline`).
+
 No token and no write access to the repository is in the Pod. What a run found is an artifact that a person takes (`GET /api/v1/runs/<id>/artifacts`) and turns into a pull request.
 
 ## Start one by hand
