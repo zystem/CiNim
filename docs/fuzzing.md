@@ -8,10 +8,10 @@ A `fuzz.py` in the folder `tools` of the repository, with the contract `python3 
 
 ## What a run does
 
-1. The worker image is looked for in the registry and made when it is missing: `fuzz-go:<hash of tools/image/Dockerfile.fuzzgo>` (Go of the version in `go.mod` and Python 3) for `LANGUAGE=go`, `fuzz-nim:<hash of tools/image/Dockerfile.fuzznim>` (clang 18 with libFuzzer and the sanitizer runtimes, Nim 2.4.0, Python 3, git, curl, cmake and zlib's headers, which the build scripts of nimgrpc need) for `LANGUAGE=nim`. Looking needs the registry's login, which only a run on a protected ref may use (`REGISTRY_LOGIN`); a run on another ref names an image that exists in `IMAGE`.
+1. The worker image is looked for in the registry and made when it is missing: `fuzz-go:<hash of tools/image/Dockerfile.fuzzgo>` (Go 1.26.12 and Python 3) for `LANGUAGE=go`, `fuzz-go127:<hash of tools/image/Dockerfile.fuzzgo127>` (Go 1.27.5, for a program whose `go.mod` asks for it) for `LANGUAGE=go127`, `fuzz-nim:<hash of tools/image/Dockerfile.fuzznim>` (clang 18 with libFuzzer and the sanitizer runtimes, Nim 2.4.0, Python 3, git, curl, cmake and zlib's headers, which the build scripts of nimgrpc need) for `LANGUAGE=nim`. Looking needs the registry's login, which only a run on a protected ref may use (`REGISTRY_LOGIN`); a run on another ref names an image that exists in `IMAGE`.
 2. The repository is checked out into `src` (the mirror of the repository is a cache of the organisation, as for the self-build).
 3. The corpus of the last run is restored from the cache `fuzz-<name>-corpus-*` (the latest entry) into `corpus/`.
-4. `fuzz.py` of the repository runs with `FUZZ_SECONDS` = the parameter `SECONDS`; its results go to `out/junit.xml` and `out/crashes/<Target>/`. The step does not fail the run by itself (`ignore_failure`).
+4. `fuzz.py` of the repository runs **from the root of the repository** (`cd src`, as its contract says; the paths of the corpus, the crashes, the cache and the JUnit file are absolute) with `FUZZ_SECONDS` = the parameter `SECONDS`; its results go to `out/junit.xml` and `out/crashes/<Target>/`. The step does not fail the run by itself (`ignore_failure`).
 5. The corpus is saved under a **new key** `fuzz-<name>-corpus-<date>-<commit>-<time>`: a cache key is never replaced (docs/cache.md), and `run.tag` is the same for two runs of one commit on one day.
 6. `out/**` is uploaded as the artifacts of the run, also when the fuzzing failed (an artifact is taken after a step that succeeded, so the upload is a step of its own).
 7. Only then does the run end `FAILED`, with the code of `fuzz.py` of the repository in its message, when that code was not 0.
@@ -22,7 +22,7 @@ No token and no write access to the repository is in the Pod. What a run found i
 
 ## Start one by hand
 
-The parameters: `REPO` (required, https), `REF` (`main`), `NAME` (the name of the corpus cache, empty: the last part of `REPO`), `LANGUAGE` (`go`, the default, or `nim`), `SECONDS` (all targets together, 600), `REGISTRY`, `PULL_REGISTRY`, `REGISTRY_INSECURE`, `REGISTRY_LOGIN`, `IMAGE`. The project must allow the profile `build` (`allowed_profiles`) and, for `LANGUAGE=nim`, the profile `sanitize` too, and, for more than a day, `max_step_timeout_seconds`; the step's timeout is `SECONDS` and 1500 more.
+The parameters: `REPO` (required, https), `REF` (`main`), `NAME` (the name of the corpus cache, empty: the last part of `REPO`), `LANGUAGE` (`go`, the default, `go127` or `nim`), `SECONDS` (all targets together, 600), `REGISTRY`, `PULL_REGISTRY`, `REGISTRY_INSECURE`, `REGISTRY_LOGIN`, `IMAGE`. The project must allow the profile `build` (`allowed_profiles`) and, for `LANGUAGE=nim`, the profile `sanitize` too, and, for more than a day, `max_step_timeout_seconds`; the step's timeout is `SECONDS` and 1500 more.
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' http://<shard>/api/v1/runs -d '{

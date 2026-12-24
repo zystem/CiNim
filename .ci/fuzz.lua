@@ -15,11 +15,14 @@
 -- is an artifact that a person takes and turns into a pull request.
 local KINDS = {
   go = { image = "fuzz-go", dockerfile = "tools/image/Dockerfile.fuzzgo", profile = "build" },
+  go127 = { image = "fuzz-go127", dockerfile = "tools/image/Dockerfile.fuzzgo127", profile = "build" },
   nim = { image = "fuzz-nim", dockerfile = "tools/image/Dockerfile.fuzznim", profile = "sanitize" },
 }
 local GIT = "alpine/git:v2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c"
--- --cache is an absolute path (the workspace is the current folder of the step): Go refuses a relative GOMODCACHE, and a `tools/fuzz.py` that does not make the path absolute failed on it (blobgate, 2026-12-23).
-local FUZZ_ARGS = "python3 -I src/tools/fuzz.py --seconds \"$FUZZ_SECONDS\" --corpus corpus --crashes out/crashes --cache \"$PWD/cache\" --junit out/junit.xml"
+-- --cache is an absolute path: Go refuses a relative GOMODCACHE, and a `tools/fuzz.py` that does not make the path absolute failed on it (blobgate, 2026-12-23).
+-- tools/fuzz.py runs from the root of the repository (its contract is `python3 -I tools/fuzz.py ...`, and hsmgate's script lists the packages of the folder it is started in), so the step goes into `src` and
+-- every path is given absolute, from the workspace (found 2026-12-24: from the workspace hsmgate stopped at `go test -list ./...`, "directory prefix . does not contain main module").
+local FUZZ_ARGS = "W=\"$PWD\" && cd src && python3 -I tools/fuzz.py --seconds \"$FUZZ_SECONDS\" --corpus \"$W/corpus\" --crashes \"$W/out/crashes\" --cache \"$W/cache\" --junit \"$W/out/junit.xml\""
 
 return ci.pipeline({
   name = "cinim-fuzz",
@@ -27,7 +30,7 @@ return ci.pipeline({
     REPO = ci.string{required = true, max_length = 300},                              -- the https address of the repository to fuzz
     REF = ci.string{default = "main", max_length = 100, pattern = "[%w%._%-/]+"},     -- its branch, tag or SHA
     NAME = ci.string{default = "", max_length = 60, pattern = "[%w%._%-]*"},          -- the name of its corpus cache; empty: the last part of REPO without `.git`
-    LANGUAGE = ci.choice({ "go", "nim" }, { default = "go" }),                        -- the language of the repository: the worker image, and for Nim the profile `sanitize` (LeakSanitizer needs ptrace)
+    LANGUAGE = ci.choice({ "go", "go127", "nim" }, { default = "go" }),                 -- the language of the repository: the worker image (go127: a program on Go 1.27.5), and for Nim the profile `sanitize` (LeakSanitizer needs ptrace)
     SECONDS = ci.number{default = 600, min = 60, max = 604800, integer = true},       -- seconds for all targets together (the contract's --seconds); the step's timeout is these and 1500 more
     REGISTRY = ci.string{required = true, max_length = 200},                          -- host[:port][/path], as the build Pods reach the registry; the worker image is $REGISTRY/fuzz-go
     REGISTRY_INSECURE = ci.bool{default = true},

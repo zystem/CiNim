@@ -1,0 +1,8 @@
+# The worker image of the scheduled fuzz runs of a Go program that is on Go 1.27.5 (kubectl-helm-failed, xfsprovisioner: their go.mod asks for go >= 1.27.5; `go mod download` stops with
+# "requires go >= 1.27.5 (running go 1.26.12; GOTOOLCHAIN=local)" in the image of tools/image/Dockerfile.fuzzgo). The same as that Dockerfile with another Go: the official image's Go and
+# Python 3, which is what `python3 -I tools/fuzz.py` (the one entry point of every project, CLAUDE.md "One entry point for fuzzing") needs; no C compiler, and GOTOOLCHAIN=local, so
+# the Go of the image is the Go that runs (.ci/fuzz.lua, LANGUAGE=go127). Made once per hash of this file (`fuzz-go127:<hash>`), by the first fuzz run that finds no image of that name.
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS go
+FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:${PATH} GOTOOLCHAIN=local
