@@ -28,7 +28,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
   "params": {"REPO": "https://github.com/zystem/esror.git", "SECONDS": "300", "REGISTRY": "<registry>", "PULL_REGISTRY": "<registry>"}}'
 ```
 
-The same body is a schedule trigger (`docs/triggers.md`): `{"name": "fuzz-esror-weekly", "kind": "schedule", "schedule": "0 18 * * 6", "project": "<project>", "script_path": ".ci/fuzz.lua", "concurrency": "skip", "params": {...}}`. Not run: **no trigger exists yet**, and the weekly cron has never fired on CiNim.
+The same body is a schedule trigger (`docs/triggers.md`): `{"name": "fuzz-esror-weekly", "kind": "schedule", "schedule": "30 7 * * 6", "project": "<project>", "ref": "main", "path": ".ci/fuzz.lua", "concurrency": "abort_newest", "params": {...}}`. `path` is the script's file (a trigger made with `script_path` runs `.ci/pipeline.lua`, the self-build, with no error), and `abort_newest` is the trigger's way to skip a run while the last one still runs (`skip` is refused). A trigger `fuzz-esror-weekly` for `esror` (`30 7 * * 6`, `SECONDS` 3600) was made on the stable installation on 2026-12-23; **not run: it has not fired yet** (the first firing is Saturday 2026-12-26 07:30 UTC), and the weekly cron has never fired on CiNim.
 
 ## What was run (2026-12-22, the stable installation, `esror` at its `main`, Go 1.26.12)
 
