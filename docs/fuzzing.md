@@ -8,7 +8,7 @@ A `fuzz.py` in the folder `tools` of the repository, with the contract `python3 
 
 ## What a run does
 
-1. The worker image is looked for in the registry and made when it is missing: `fuzz-go:<hash of tools/image/Dockerfile.fuzzgo>` (Go of the version in `go.mod` and Python 3) for `LANGUAGE=go`, `fuzz-nim:<hash of tools/image/Dockerfile.fuzznim>` (clang 18 with libFuzzer and the sanitizer runtimes, Nim 2.4.0, Python 3, git) for `LANGUAGE=nim`. Looking needs the registry's login, which only a run on a protected ref may use (`REGISTRY_LOGIN`); a run on another ref names an image that exists in `IMAGE`.
+1. The worker image is looked for in the registry and made when it is missing: `fuzz-go:<hash of tools/image/Dockerfile.fuzzgo>` (Go of the version in `go.mod` and Python 3) for `LANGUAGE=go`, `fuzz-nim:<hash of tools/image/Dockerfile.fuzznim>` (clang 18 with libFuzzer and the sanitizer runtimes, Nim 2.4.0, Python 3, git, curl, cmake and zlib's headers, which the build scripts of nimgrpc need) for `LANGUAGE=nim`. Looking needs the registry's login, which only a run on a protected ref may use (`REGISTRY_LOGIN`); a run on another ref names an image that exists in `IMAGE`.
 2. The repository is checked out into `src` (the mirror of the repository is a cache of the organisation, as for the self-build).
 3. The corpus of the last run is restored from the cache `fuzz-<name>-corpus-*` (the latest entry) into `corpus/`.
 4. `fuzz.py` of the repository runs with `FUZZ_SECONDS` = the parameter `SECONDS`; its results go to `out/junit.xml` and `out/crashes/<Target>/`. The step does not fail the run by itself (`ignore_failure`).
@@ -42,7 +42,7 @@ The same body is a schedule trigger (`docs/triggers.md`): `{"name": "fuzz-esror-
 
 The fault found: the key of the saved corpus was `run.tag` alone, the same for runs 1 and 2 (one commit, one day), so the grown corpus of run 2 was lost; the time of the save is in the key since run 3. The corpus of `FuzzFilebeat` went 113 (run 1), 148 (run 3), 166 (run 4) files. The unit test of the pipeline is `tests/unit/tfuzzpipeline.nim`.
 
-Not run: a Nim repository through CiNim (see the next section for what is built and what was run), several repositories side by side on the three nodes, a run of hours, the weekly trigger, a corpus that came from the volume of another runner, the quota with all the repositories (the corpus of one is 0.02 MiB after four runs; the organisation's quota is 5 GiB and its other caches hold about 700 MB).
+Not run: several repositories side by side on the three nodes, a run of hours, the weekly trigger, a corpus that came from the volume of another runner, the quota with all the repositories (the corpus of one is 0.02 MiB after four runs; the organisation's quota is 5 GiB and its other caches hold about 700 MB).
 
 ## A Nim repository: the profile `sanitize` (D-121)
 
@@ -62,5 +62,24 @@ What the cluster needs, once:
    (on Talos a `KubeAdmissionControlConfig` document named `PodSecurity` in the patch of the control planes; `kube-system` is added by Talos itself). Names are exact, there is no wildcard: a new organisation is a new line. Nothing but that account is exempt, and the admission policy of the chart still holds every Pod of the namespace: `SYS_PTRACE` only for a build Pod with the sanitize label, and, since the exemption takes the `baseline` floor away, no host namespaces, no `privileged`, no `hostPort`, no `procMount` other than `Default` and no `hostPath` for any Pod.
 3. **The policy of the chart is the new one** (`helm upgrade` of the shard): the older text refuses `SYS_PTRACE`. The text to try by hand is `deploy/examples/build-pods/policy.yaml`, and `deploy/examples/build-pods/test.sh` has the cases of the sanitize Pod.
 
-Run on 2026-12-23 on the TESTING cluster (the policy of the example text, dry-run as the job controller's account of a scratch namespace): a sanitize Pod with `CHOWN`, `SETFCAP` and `SYS_PTRACE` was admitted; the same with `SYS_ADMIN`, a build Pod with `SYS_PTRACE` and no label, an ordinary Pod with the label, a sanitize Pod without `hostUsers: false`, a `privileged` one, one with a `hostPath` and one with a `hostPort` were refused, and a sanitize Pod made by another account was refused (`only the job controller of the namespace may make a build Pod`). With the exemption in the API server (applied to the three control planes), the dry-run as the controller's account no longer stopped at Pod Security and was decided by the policy; as an administrator, who is not exempt, `SYS_PTRACE` is still refused by `baseline`. In a probe Pod of a scratch namespace of the privileged level, with `SYS_PTRACE`, LeakSanitizer reported a leak of 77 bytes with its line; without the capability it died with the fatal error above. **Not run:** a fuzz run of a Nim repository through `.ci/fuzz.lua` (`LANGUAGE=nim`) on a shard that has the new controller and policy, a run with the corpus restored from the previous one, the version of Nim that a repository pins when it is not 2.4.0 (its `fuzz.py` has to fetch it), and a second organisation.
+Run on 2026-12-23 on the TESTING cluster (the policy of the example text, dry-run as the job controller's account of a scratch namespace): a sanitize Pod with `CHOWN`, `SETFCAP` and `SYS_PTRACE` was admitted; the same with `SYS_ADMIN`, a build Pod with `SYS_PTRACE` and no label, an ordinary Pod with the label, a sanitize Pod without `hostUsers: false`, a `privileged` one, one with a `hostPath` and one with a `hostPort` were refused, and a sanitize Pod made by another account was refused (`only the job controller of the namespace may make a build Pod`). With the exemption in the API server (applied to the three control planes), the dry-run as the controller's account no longer stopped at Pod Security and was decided by the policy; as an administrator, who is not exempt, `SYS_PTRACE` is still refused by `baseline`. In a probe Pod of a scratch namespace of the privileged level, with `SYS_PTRACE`, LeakSanitizer reported a leak of 77 bytes with its line; without the capability it died with the fatal error above. ### What was run (2026-12-24, the stable installation, 180 s or 300 s for all targets, `main` of each repository)
+
+The controller and the policy were the new ones (`20261224-11e210b`, rolled out the same morning), the group `fuzz` was granted `sanitize`, and `.ci/fuzz.lua` ran with `LANGUAGE=nim` and the profile `sanitize`. The verdicts below are read from `out/junit.xml` of each run with an XML parser, not from the log.
+
+| Repository | Targets | Seconds asked / measured per target | Executions (all targets) | Corpus files saved | Verdict |
+|---|---|---|---|---|---|
+| nim-posixglob (runs 1 and 2) | 1 | 180 / 181 | 10.1 M each | 61, then 60 (run 2 restored the 61) | OK, OK |
+| nim-globmatch | 1 | 180 / 182 | 0.19 M | 997 | OK |
+| nim-hsm | 6 | 30 / 31 to 32 | 1.74 M | 1791 | OK |
+| nim-kubeclient | 3 | 60 / 62 | 0.76 M | 1275 | OK |
+| nim-promlite | 1 | 180 / 182 | 3.5 M | 235 | OK |
+| ringstore | 5 | 36 / 37 to 38 | 3.9 M | 1197 | OK |
+| kubik | 5 | 36 / 37 | 1.3 M | 4663 | OK |
+| imagepin | 4 | 45 / 46 to 47 | 3.8 M | 6800 | OK |
+| nim-bearssl-tls | 3 | 60 / 61 | 0.5 M | 534 | OK |
+| nimgrpc (300 s) | 11 | 27 / 28 | 1.5 M | 2469 | OK |
+
+No target crashed and no `crashes` folder had a file. Two things were found on the way, both in the image, and mended in `tools/image/Dockerfile.fuzznim`: the nghttp2 build script of nimgrpc needs `curl` (the run ended `curl: not found`, nothing was fuzzed) and its seed maker includes `zlib.h` (`zlib1g-dev`). Both failed runs stopped with exit 1 before any target was fuzzed, and the verdict said so: a run that fuzzed nothing is a failure, as intended. The second run of nim-posixglob restored the corpus of the first from the cache of the organisation (`fuzz-nim-posixglob-corpus-...`, 61 files) and saved 60.
+
+**Not run:** LeakSanitizer finding a planted leak through the `fuzz.py` of the repository in the Pod (it did in a probe Pod, with the leak's line); the check of `vm.mmap_rnd_bits` in the Pod (`fuzz.py` says it cannot read the file there, and the value on the nodes was not read in these runs); which Nim built each repository (the pins differ: nim-posixglob 2.2.4, nimgrpc 2.2.14, nim-globmatch 2.4.2; all of them built and fuzzed, with the image's 2.4.0 or the one their `fuzz.py` fetched, and this was not checked); several repositories side by side; runs of hours; the weekly triggers of the Nim repositories; a second organisation.
 
