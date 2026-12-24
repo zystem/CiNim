@@ -15,12 +15,14 @@ type Seen = object
   uploads: int                ## steps that were given artifacts to upload
   saveKey: string             ## the key the corpus is saved under
   imageBuilt: bool            ## the step of `j:image` that asks whether the image is there
+  events: seq[string]         ## `lock`, `unlock` and the fuzz step, in the order the host saw them
   status: string
 
 proc runIt(extra: seq[(string, string)]; fuzzCode: int; now: string): Seen =
   var res = Seen()
   proc host(seq: int; kind, payload: string): Option[string] =
     if kind == "now": return some(now)
+    if kind == "lock" or kind == "unlock": res.events.add kind & ":" & payload.split('\t')[0]
     if kind.startsWith("job_"): res.kinds.add kind
     if kind == "job_sh":
       let parts = payload.split('\t')
@@ -33,6 +35,7 @@ proc runIt(extra: seq[(string, string)]; fuzzCode: int; now: string): Seen =
       if "tools/fuzz.py" in cmd:
         res.fuzzOpts = parts[3]
         res.fuzzProfile = parts[2]
+        res.events.add "fuzz"
         return some($fuzzCode & "\n")
       if "ls -lR out" in cmd and "artifacts" in parts[3]: inc res.uploads
       if "ACTION=" in cmd and "$CICD_OUTPUT" in cmd: res.imageBuilt = true; return some("0\nACTION=present\nDIGEST=sha256:" & "a".repeat(64) & "\n")
@@ -56,7 +59,8 @@ suite "the fuzz pipeline .ci/fuzz.lua":
     for i, c in s.cmds:
       if "tools/fuzz.py" in c: fuzz = i
     check fuzz >= 0
-    check "--corpus corpus" in s.cmds[fuzz] and "--junit out/junit.xml" in s.cmds[fuzz] and "--crashes out/crashes" in s.cmds[fuzz] and "--cache \"$PWD/cache\"" in s.cmds[fuzz]
+    check "cd src && python3 -I tools/fuzz.py" in s.cmds[fuzz]                                 # from the root of the repository, as the contract says
+    check "--corpus \"$W/corpus\"" in s.cmds[fuzz] and "--junit \"$W/out/junit.xml\"" in s.cmds[fuzz] and "--crashes \"$W/out/crashes\"" in s.cmds[fuzz] and "--cache \"$W/cache\"" in s.cmds[fuzz]
     check "\"FUZZ_SECONDS\":\"600\"" in s.fuzzOpts
     check s.uploads == 1
   test "a failed fuzzing does not stop the upload of what it found, and the run then fails with its code":
@@ -79,5 +83,13 @@ suite "the fuzz pipeline .ci/fuzz.lua":
     let n = runIt(@[("LANGUAGE", "nim")], 0, "1")
     check n.status.startsWith("esDone") and n.fuzzProfile == "sanitize" and "Dockerfile.fuzznim" in n.hashCmd and n.imageBuilt
     check runIt(@[("LANGUAGE", "nim"), ("IMAGE", "r:5000/fuzz-nim:x")], 0, "1").fuzzProfile == "sanitize"
+    let g127 = runIt(@[("LANGUAGE", "go127")], 0, "1")                                  # a program on Go 1.27.5: its own image, the build profile
+    check g127.status.startsWith("esDone") and g127.fuzzProfile == "build" and "Dockerfile.fuzzgo127" in g127.hashCmd
   test "a language that is not go or nim is refused when the run is made":
     check not runIt(@[("LANGUAGE", "rust")], 0, "1").status.startsWith("esDone")
+  test "the fuzz job holds the lock `fuzz` around its steps, so that the fuzz runs of every repository go one at a time; the lock is let go also when the fuzzing failed":
+    let ok = runIt(@[("IMAGE", "r:5000/fuzz-go:x")], 0, "1")
+    check ok.events == @["lock:fuzz", "fuzz", "unlock:fuzz"]
+    let bad = runIt(@[("IMAGE", "r:5000/fuzz-go:x")], 1, "1")
+    check bad.events == @["lock:fuzz", "fuzz", "unlock:fuzz"] and "ended with code 1" in bad.status
+    check runIt(@[], 0, "1").events == @["lock:fuzz", "fuzz", "unlock:fuzz"]        # the job that makes the image takes no lock

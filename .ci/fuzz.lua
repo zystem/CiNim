@@ -6,17 +6,23 @@
 --      `tools/fuzz.py` runs with the seconds asked for and writes `out/junit.xml` and the crashes under `out/crashes`, the grown corpus is saved under a new key (a cache key is never replaced,
 --      docs/cache.md, and `run.tag` is the same for two runs of one commit on one day, so the time of the save is in the key too), `out/**` is uploaded as artifacts **also when the fuzzing failed** (an artifact is taken after a step that succeeded, so the upload is a step of its own), and only then
 --      does the run fail with the code of `tools/fuzz.py`.
+-- The fuzz job holds the lock `fuzz` of the organisation (D-51): the fuzz runs of all repositories go one at a time, in the order they came, so that they take one build Pod's share of the cluster
+-- (the CPU limit of a build Pod, 4 cores of the 24 of three workers) and the other work of the organisation goes on beside them. A run that waits for the lock is suspended: it holds no Pod and no place.
+-- The lock is let go when the job ends, also with the error below.
 -- A Nim repository runs under LeakSanitizer, which stops the threads of its own process with ptrace: its fuzz job is of the profile `sanitize` (a build Pod with SYS_PTRACE, docs/fuzzing.md), a Go one of `build`.
 -- The cache folder is given as an absolute path (the workspace is the current folder of the step): Go refuses a relative GOMODCACHE, and a `tools/fuzz.py` that does not make the path absolute failed on it.
 -- The exit code of `tools/fuzz.py` is the verdict (0 only when no target failed and each ran 90 % of its seconds); no token and no write access to the repository is in the Pod: what a run found
 -- is an artifact that a person takes and turns into a pull request.
 local KINDS = {
   go = { image = "fuzz-go", dockerfile = "tools/image/Dockerfile.fuzzgo", profile = "build" },
+  go127 = { image = "fuzz-go127", dockerfile = "tools/image/Dockerfile.fuzzgo127", profile = "build" },
   nim = { image = "fuzz-nim", dockerfile = "tools/image/Dockerfile.fuzznim", profile = "sanitize" },
 }
 local GIT = "alpine/git:v2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c"
--- --cache is an absolute path (the workspace is the current folder of the step): Go refuses a relative GOMODCACHE, and a `tools/fuzz.py` that does not make the path absolute failed on it (blobgate, 2026-12-23).
-local FUZZ_ARGS = "python3 -I src/tools/fuzz.py --seconds \"$FUZZ_SECONDS\" --corpus corpus --crashes out/crashes --cache \"$PWD/cache\" --junit out/junit.xml"
+-- --cache is an absolute path: Go refuses a relative GOMODCACHE, and a `tools/fuzz.py` that does not make the path absolute failed on it (blobgate, 2026-12-23).
+-- tools/fuzz.py runs from the root of the repository (its contract is `python3 -I tools/fuzz.py ...`, and hsmgate's script lists the packages of the folder it is started in), so the step goes into `src` and
+-- every path is given absolute, from the workspace (found 2026-12-24: from the workspace hsmgate stopped at `go test -list ./...`, "directory prefix . does not contain main module").
+local FUZZ_ARGS = "W=\"$PWD\" && cd src && python3 -I tools/fuzz.py --seconds \"$FUZZ_SECONDS\" --corpus \"$W/corpus\" --crashes \"$W/out/crashes\" --cache \"$W/cache\" --junit \"$W/out/junit.xml\""
 
 return ci.pipeline({
   name = "cinim-fuzz",
@@ -24,7 +30,7 @@ return ci.pipeline({
     REPO = ci.string{required = true, max_length = 300},                              -- the https address of the repository to fuzz
     REF = ci.string{default = "main", max_length = 100, pattern = "[%w%._%-/]+"},     -- its branch, tag or SHA
     NAME = ci.string{default = "", max_length = 60, pattern = "[%w%._%-]*"},          -- the name of its corpus cache; empty: the last part of REPO without `.git`
-    LANGUAGE = ci.choice({ "go", "nim" }, { default = "go" }),                        -- the language of the repository: the worker image, and for Nim the profile `sanitize` (LeakSanitizer needs ptrace)
+    LANGUAGE = ci.choice({ "go", "go127", "nim" }, { default = "go" }),                 -- the language of the repository: the worker image (go127: a program on Go 1.27.5), and for Nim the profile `sanitize` (LeakSanitizer needs ptrace)
     SECONDS = ci.number{default = 600, min = 60, max = 604800, integer = true},       -- seconds for all targets together (the contract's --seconds); the step's timeout is these and 1500 more
     REGISTRY = ci.string{required = true, max_length = 200},                          -- host[:port][/path], as the build Pods reach the registry; the worker image is $REGISTRY/fuzz-go
     REGISTRY_INSECURE = ci.bool{default = true},
@@ -55,7 +61,7 @@ return ci.pipeline({
     end
     -- 2. the run
     local prefix = "fuzz-" .. name .. "-corpus-"
-    ci.single['f']{ image = image, profile = kind.profile, workspace = "isolated", timeout = tostring(p.SECONDS + 1500) .. "s", body = function(j)
+    ci.single['f']{ image = image, profile = kind.profile, lock = "fuzz", workspace = "isolated", timeout = tostring(p.SECONDS + 1500) .. "s", body = function(j)
       j:checkout{ url = p.REPO, ref = p.REF, image = GIT }
       j:run(step.cache_restore['c1']{ keys = { prefix .. "none", prefix } })        -- the first key is exact (none matches), the other is a prefix: the latest corpus
       local r = j:run(step.sh['f1']{ cmd = FUZZ_ARGS, env = { FUZZ_SECONDS = tostring(p.SECONDS) }, ignore_failure = true })
