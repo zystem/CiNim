@@ -9,7 +9,7 @@ export refpattern
 
 const
   maxRefPatterns* = 32
-  privilegedProfiles* = ["build", "deploy"]           ## the profiles that need a grant; the ordinary one needs none
+  privilegedProfiles* = ["build", "deploy", "sanitize"]           ## the profiles that need a grant; the ordinary one needs none
 
 func isFullSha*(s: string): bool =
   ## what is asked by hash has no ref (40 hex digits, or 64 for SHA-256)

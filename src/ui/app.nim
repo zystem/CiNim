@@ -972,7 +972,7 @@ proc settingsPage(cfg: UiConfig; api: CoreApi; token: string; t: Target): UiResp
   sections.add timeout
   sections.add section("allowed_callers", "Allowed callers", "The projects or groups whose pipelines may start runs of this place with ci.trigger. A group below adds to the list.",
                        "caller.allow", list("allowed_callers"), list("effective_allowed_callers"), "", "The path of a project or of a group, one to a line.")
-  let profileNames = @["build", "deploy"] & namesOf(api, token, org & "/deploy-profiles", "deploy_profiles")
+  let profileNames = @["build", "deploy", "sanitize"] & namesOf(api, token, org & "/deploy-profiles", "deploy_profiles")
   sections.add section("allowed_profiles", "Allowed profiles", "The privileged profiles the pipelines here may use: build, deploy and the deploy profiles of the organisation. Nothing is allowed until a group lists it; a deploy step also needs a protected ref.",
                        "profile.grant", list("allowed_profiles"), list("effective_allowed_profiles"), "", "Names that exist: " & profileNames.join(", ") & ".")
   let ea = b{"effective_allowed_registries"}
@@ -1028,8 +1028,8 @@ proc deployProfilesAction(cfg: UiConfig; api: CoreApi; req: UiRequest; token, sl
     let ns = f.getOrDefault("namespace").strip
     let description = f.getOrDefault("description")
     let nsOk = ns.len == 0 or ns == "*" or isDnsLabel(ns) or (ns.endsWith("*") and ns.len <= 64 and ns.count('*') == 1 and ns[0] != '-' and ns[0 ..< ns.len - 1].allIt(it in {'a' .. 'z', '0' .. '9', '-'}))
-    if not isDirName(name) or name in ["default", "build", "deploy"] or (account.len > 0 and not isDnsLabel(account)) or not nsOk or description.len > 300:
-      return messagePage(cfg, 400, true, "Not saved", "Give a name (lowercase letters, digits, - and _; not default, build or deploy), a ServiceAccount name if you name one, and a namespace as a name, a prefix with * at the end, or *.", "", back, "Back")
+    if not isDirName(name) or name in ["default", "build", "deploy", "sanitize"] or (account.len > 0 and not isDnsLabel(account)) or not nsOk or description.len > 300:
+      return messagePage(cfg, 400, true, "Not saved", "Give a name (lowercase letters, digits, - and _; not default, build, deploy or sanitize), a ServiceAccount name if you name one, and a namespace as a name, a prefix with * at the end, or *.", "", back, "Back")
     var body = %*{"namespace": ns, "description": description}
     if f.getOrDefault("no_token").len > 0: body["service_account"] = %""
     elif account.len > 0: body["service_account"] = %account

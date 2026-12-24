@@ -1,0 +1,20 @@
+# The worker image of the scheduled fuzz runs of a Nim program (.ci/fuzz.lua, docs/fuzzing.md): clang 18 with libFuzzer and the sanitizer runtimes (AddressSanitizer,
+# LeakSanitizer, UndefinedBehaviorSanitizer; gcc cannot build libFuzzer, and an old libasan crashes at start), Nim of the official release, Python 3 and git, which is what
+# `python3 -I tools/fuzz.py` (the one entry point of every project, CLAUDE.md "One entry point for fuzzing") needs. libc++ is here because one project links its targets with it.
+# The step runs as root in a user namespace of its own (the build profile). LeakSanitizer stops the threads of its own process with ptrace, which a Pod without CAP_SYS_PTRACE
+# cannot do where kernel.yama.ptrace_scope is 2: the run then ends with "LeakSanitizer has encountered a fatal error" and never counts as a pass (docs/fuzzing.md).
+# One Nim version (2.4.0, the one of nim-upstream used by tools/image/Dockerfile.test); a program that pins another one fetches it itself (its fuzz.py checks the version).
+# Made once per hash of this file (`fuzz-nim:<hash>`).
+FROM ghcr.io/zystem/nim-upstream:2.4.0@sha256:90010b41fe07ef09c9f489062cf04e5b7cbbeeafb03d90058588deab46f2798c AS nim
+FROM ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates git python3 xz-utils make cmake pkg-config build-essential \
+      clang-18 lld-18 llvm-18 libclang-rt-18-dev libc++-18-dev libc++abi-18-dev \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -s /usr/bin/clang-18 /usr/local/bin/clang \
+ && ln -s /usr/bin/clang++-18 /usr/local/bin/clang++ \
+ && ln -s /usr/bin/llvm-symbolizer-18 /usr/local/bin/llvm-symbolizer
+COPY --from=nim /opt/nim /opt/nim
+ENV PATH=/opt/nim/bin:${PATH}

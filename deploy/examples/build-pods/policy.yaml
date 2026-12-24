@@ -1,7 +1,9 @@
 # The build-pod policy (A.13, Q-17, "variant 1"): in the namespaces that carry the label cinim.io/build-pod-policy=on, every Pod must meet
 # what Pod Security `restricted` adds to `baseline`, except a build Pod (label cinim.io/profile=build), which instead must be made by the job
 # controller of the namespace, run in a user namespace of its own (hostUsers: false), use the RuntimeDefault seccomp profile or the Localhost
-# profile profiles/cinim-userns.json (deploy/seccomp), and add no capability but CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETFCAP.
+# profile profiles/cinim-userns.json (deploy/seccomp), and add no capability but CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETFCAP; a build Pod that
+# also carries cinim.io/sanitize=on (the sanitize profile: LeakSanitizer needs ptrace) may add SYS_PTRACE too. Every Pod, a build Pod included, is also held to
+# what `baseline` forbids (host namespaces, privileged, hostPort, procMount, hostPath), so that a cluster that exempts the job controller from Pod Security has that floor.
 # Needs Kubernetes 1.30+ (ValidatingAdmissionPolicy) and, for hostUsers: false, user.max_user_namespaces on the nodes.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -19,6 +21,8 @@ spec:
         (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
     - name: isBuild
       expression: "has(object.metadata.labels) && 'cinim.io/profile' in object.metadata.labels && object.metadata.labels['cinim.io/profile'] == 'build'"
+    - name: isSanitize
+      expression: "variables.isBuild && has(object.metadata.labels) && 'cinim.io/sanitize' in object.metadata.labels && object.metadata.labels['cinim.io/sanitize'] == 'on'"
     - name: podSec
       expression: "has(object.spec.securityContext) ? object.spec.securityContext : {}"
     - name: volumes
@@ -54,6 +58,20 @@ spec:
         !has(v.nfs) && !has(v.photonPersistentDisk) && !has(v.portworxVolume) && !has(v.quobyte) && !has(v.rbd) && !has(v.scaleIO) &&
         !has(v.storageos) && !has(v.vsphereVolume))
       message: "the volume type is not one that Pod Security restricted allows (configMap, csi, downwardAPI, emptyDir, ephemeral, persistentVolumeClaim, projected, secret)"
+    # --- what `baseline` forbids, for every Pod: Pod Security enforces it as well where it is on for the namespace, and a cluster that exempts the job controller from Pod
+    # Security (the sanitize profile needs SYS_PTRACE, which `baseline` refuses; docs/deployment.md) has these as its floor
+    - expression: >-
+        (!has(object.spec.hostNetwork) || object.spec.hostNetwork == false) && (!has(object.spec.hostPID) || object.spec.hostPID == false) &&
+        (!has(object.spec.hostIPC) || object.spec.hostIPC == false)
+      message: "a Pod may not use the host namespaces (hostNetwork, hostPID, hostIPC)"
+    - expression: "variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || c.securityContext.privileged == false)"
+      message: "a Pod may not run a privileged container"
+    - expression: "variables.containers.all(c, !has(c.ports) || c.ports.all(q, !has(q.hostPort) || q.hostPort == 0))"
+      message: "a Pod may not use a hostPort"
+    - expression: "variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.procMount) || c.securityContext.procMount == 'Default')"
+      message: "a Pod may not unmask /proc (procMount)"
+    - expression: "variables.volumes.all(v, !has(v.hostPath))"
+      message: "a Pod may not use a hostPath volume"
     # --- a build Pod
     - expression: "!variables.isBuild || request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':cinim-job-controller'"
       message: "only the job controller of the namespace may make a build Pod"
@@ -69,8 +87,9 @@ spec:
       message: "a build Pod must use the RuntimeDefault seccomp profile or the Localhost profile profiles/cinim-userns.json"
     - expression: >-
         !variables.isBuild || variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
-        !has(c.securityContext.capabilities.add) || c.securityContext.capabilities.add.all(x, x in ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETUID', 'SETGID', 'SETFCAP']))
-      message: "a build Pod may add only CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETFCAP"
+        !has(c.securityContext.capabilities.add) || c.securityContext.capabilities.add.all(x, x in ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETUID', 'SETGID', 'SETFCAP'] ||
+        (variables.isSanitize && x == 'SYS_PTRACE')))
+      message: "a build Pod may add only CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETFCAP, and SYS_PTRACE when it carries the label cinim.io/sanitize=on"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
