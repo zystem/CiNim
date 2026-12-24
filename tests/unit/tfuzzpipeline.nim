@@ -10,6 +10,8 @@ type Seen = object
   kinds: seq[string]          ## the kind of every host call that was a step, in order
   cmds: seq[string]           ## the command of every shell step, in order
   fuzzOpts: string            ## the options the fuzz step was given (its environment)
+  fuzzProfile: string         ## the profile of the job that runs `tools/fuzz.py`
+  hashCmd: string             ## the step that hashes the Dockerfile of the worker image
   uploads: int                ## steps that were given artifacts to upload
   saveKey: string             ## the key the corpus is saved under
   imageBuilt: bool            ## the step of `j:image` that asks whether the image is there
@@ -30,11 +32,12 @@ proc runIt(extra: seq[(string, string)]; fuzzCode: int; now: string): Seen =
         res.saveKey = payload[k + 7 ..< payload.find('"', k + 7)]
       if "tools/fuzz.py" in cmd:
         res.fuzzOpts = parts[3]
+        res.fuzzProfile = parts[2]
         return some($fuzzCode & "\n")
       if "ls -lR out" in cmd and "artifacts" in parts[3]: inc res.uploads
       if "ACTION=" in cmd and "$CICD_OUTPUT" in cmd: res.imageBuilt = true; return some("0\nACTION=present\nDIGEST=sha256:" & "a".repeat(64) & "\n")
       if "mirror.git" in cmd: return some("0\nSHA=" & "c".repeat(40) & "\nFETCHED=no\n")
-      if "sha256sum" in cmd: return some("0\nHASH=0123456789abcdef\n")
+      if "sha256sum" in cmd: res.hashCmd = cmd; return some("0\nHASH=0123456789abcdef\n")
     some("0\n")
   var sb = newSandbox()
   var j: Journal
@@ -70,3 +73,11 @@ suite "the fuzz pipeline .ci/fuzz.lua":
   test "a worker image that is named is not looked for; one that is not named is looked for by the hash of its Dockerfile":
     check not runIt(@[("IMAGE", "r:5000/fuzz-go:x")], 0, "1").imageBuilt
     check runIt(@[], 0, "1").imageBuilt
+  test "a Go repository is fuzzed by a job of the build profile with the Go image; a Nim one by a job of the sanitize profile (LeakSanitizer needs ptrace) with the Nim image":
+    let g = runIt(@[], 0, "1")
+    check g.fuzzProfile == "build" and "Dockerfile.fuzzgo" in g.hashCmd and "Dockerfile.fuzznim" notin g.hashCmd
+    let n = runIt(@[("LANGUAGE", "nim")], 0, "1")
+    check n.status.startsWith("esDone") and n.fuzzProfile == "sanitize" and "Dockerfile.fuzznim" in n.hashCmd and n.imageBuilt
+    check runIt(@[("LANGUAGE", "nim"), ("IMAGE", "r:5000/fuzz-nim:x")], 0, "1").fuzzProfile == "sanitize"
+  test "a language that is not go or nim is refused when the run is made":
+    check not runIt(@[("LANGUAGE", "rust")], 0, "1").status.startsWith("esDone")

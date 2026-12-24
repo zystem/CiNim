@@ -1445,13 +1445,13 @@ proc handleCall*(c: var RqClient; co: Core; req: HostCall; master: string): Exec
   let cmd = if parts.len > 4: parts[4] else: ""
   let now = getTime().toUnix()
   let profileId = profileOfRun(c, req.run_id, co.profileId)    # the profile of the run's organisation (SHD-007)
-  if profile in ["build", "deploy"] or profile.isDeployKind:
+  if profile in ["build", "deploy", "sanitize"] or profile.isDeployKind:
     # the build profile (D-42): a build Pod in the organisation's own namespace, made by its controller; the shard must allow it
     # and the run must belong to an organisation (the namespace that carries the admission policy)
     let fail = proc (detail: string): ExecutorResponse =
       ExecutorResponse(header: Header(protocol: 1), body: ExecutorResponseBody(
         kind: ExecutorResponseBodyKind.failure, failure: Failure(code: "script_error", detail: detail)))
-    if profile == "build" and not co.buildOn: return fail("profile \"build\" is not enabled on this shard (CINIM_BUILD)")
+    if profile in ["build", "sanitize"] and not co.buildOn: return fail("profile \"" & profile & "\" is not enabled on this shard (CINIM_BUILD)")
     if profile.isDeployKind and not co.deployOn: return fail("profile \"" & profile & "\" is not enabled on this shard (CINIM_DEPLOY)")
     if profile.isDeployKind and profile != "deploy" and not c.deployProfileForRun(req.run_id, profile).known:      # D-115: a deploy profile of the organisation
       return fail("this organisation has no deploy profile \"" & profile & "\" (PUT /api/v1/organizations/{slug}/deploy-profiles/" & profile & ")")

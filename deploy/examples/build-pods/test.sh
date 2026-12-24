@@ -78,5 +78,19 @@ try "a build Pod on the host network" "$AS" "$(pod t-n 'cinim.io/profile: build'
   hostNetwork: true
   securityContext: {runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
   containers: [{name: c, image: alpine}]')"
+try "a build Pod adding SYS_PTRACE without the sanitize label" "$AS" "$(pod t-o 'cinim.io/profile: build' 'hostUsers: false
+  securityContext: {runAsUser: 0, seccompProfile: {type: RuntimeDefault}}
+  containers: [{name: c, image: alpine, securityContext: {capabilities: {drop: [ALL], add: [SYS_PTRACE]}}}]')"
+try "a sanitize Pod adding SYS_PTRACE (admitted by the policy)" "$AS" "$(pod t-p 'cinim.io/profile: build, cinim.io/sanitize: "on"' 'hostUsers: false
+  securityContext: {runAsUser: 0, seccompProfile: {type: RuntimeDefault}}
+  containers: [{name: c, image: alpine, securityContext: {capabilities: {drop: [ALL], add: [CHOWN, SYS_PTRACE]}}}]')"
+try "a sanitize Pod adding SYS_ADMIN" "$AS" "$(pod t-q 'cinim.io/profile: build, cinim.io/sanitize: "on"' 'hostUsers: false
+  securityContext: {runAsUser: 0, seccompProfile: {type: RuntimeDefault}}
+  containers: [{name: c, image: alpine, securityContext: {capabilities: {drop: [ALL], add: [SYS_PTRACE, SYS_ADMIN]}}}]')"
+try "an ordinary Pod with the sanitize label adding SYS_PTRACE" "$AS" "$(pod t-r 'cinim.io/sanitize: "on"' 'securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  containers: [{name: c, image: alpine, securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL], add: [SYS_PTRACE]}}}]')"
+try "a sanitize Pod made by another account" "--as=system:serviceaccount:$NS:default" "$(pod t-s 'cinim.io/profile: build, cinim.io/sanitize: "on"' 'hostUsers: false
+  securityContext: {runAsUser: 0, seccompProfile: {type: RuntimeDefault}}
+  containers: [{name: c, image: alpine, securityContext: {capabilities: {drop: [ALL], add: [SYS_PTRACE]}}}]')"
 
 $K delete -f policy.yaml >/dev/null; $K delete namespace $NS --wait=false >/dev/null

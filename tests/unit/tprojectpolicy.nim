@@ -25,8 +25,9 @@ suite "D-86 the refs of a project":
   test "a ref is protected if any pattern holds it":
     check protectedBy(@["main", "release/*"], "release/2") and protectedBy(@["main", "release/*"], "main")
     check not protectedBy(@["main", "release/*"], "feature/x") and not protectedBy(@[], "main") and not protectedBy(@["main"], "")
-  test "the profiles that need a grant are build and deploy":
-    check privilegedProfiles == ["build", "deploy"]
+  test "the profiles that need a grant are build, deploy and sanitize":
+    check privilegedProfiles == ["build", "deploy", "sanitize"]
+    check not "sanitize".isDeployKind and "deploy".isDeployKind and "test1".isDeployKind
 
 suite "the longest step of a project (max_step_timeout)":
   test "the timeout of a step is read from its options; none, or a bad text, is 0":

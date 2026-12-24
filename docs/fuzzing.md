@@ -8,7 +8,7 @@ A `fuzz.py` in the folder `tools` of the repository, with the contract `python3 
 
 ## What a run does
 
-1. The worker image `fuzz-go:<hash of tools/image/Dockerfile.fuzzgo>` (Go of the version in `go.mod` and Python 3) is looked for in the registry and made when it is missing. Looking needs the registry's login, which only a run on a protected ref may use (`REGISTRY_LOGIN`); a run on another ref names an image that exists in `IMAGE`.
+1. The worker image is looked for in the registry and made when it is missing: `fuzz-go:<hash of tools/image/Dockerfile.fuzzgo>` (Go of the version in `go.mod` and Python 3) for `LANGUAGE=go`, `fuzz-nim:<hash of tools/image/Dockerfile.fuzznim>` (clang 18 with libFuzzer and the sanitizer runtimes, Nim 2.4.0, Python 3, git) for `LANGUAGE=nim`. Looking needs the registry's login, which only a run on a protected ref may use (`REGISTRY_LOGIN`); a run on another ref names an image that exists in `IMAGE`.
 2. The repository is checked out into `src` (the mirror of the repository is a cache of the organisation, as for the self-build).
 3. The corpus of the last run is restored from the cache `fuzz-<name>-corpus-*` (the latest entry) into `corpus/`.
 4. `fuzz.py` of the repository runs with `FUZZ_SECONDS` = the parameter `SECONDS`; its results go to `out/junit.xml` and `out/crashes/<Target>/`. The step does not fail the run by itself (`ignore_failure`).
@@ -20,7 +20,7 @@ No token and no write access to the repository is in the Pod. What a run found i
 
 ## Start one by hand
 
-The parameters: `REPO` (required, https), `REF` (`main`), `NAME` (the name of the corpus cache, empty: the last part of `REPO`), `SECONDS` (all targets together, 600), `REGISTRY`, `PULL_REGISTRY`, `REGISTRY_INSECURE`, `REGISTRY_LOGIN`, `IMAGE`. The project must allow the profile `build` (`allowed_profiles`) and, for more than a day, `max_step_timeout_seconds`; the step's timeout is `SECONDS` and 1500 more.
+The parameters: `REPO` (required, https), `REF` (`main`), `NAME` (the name of the corpus cache, empty: the last part of `REPO`), `LANGUAGE` (`go`, the default, or `nim`), `SECONDS` (all targets together, 600), `REGISTRY`, `PULL_REGISTRY`, `REGISTRY_INSECURE`, `REGISTRY_LOGIN`, `IMAGE`. The project must allow the profile `build` (`allowed_profiles`) and, for `LANGUAGE=nim`, the profile `sanitize` too, and, for more than a day, `max_step_timeout_seconds`; the step's timeout is `SECONDS` and 1500 more.
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' http://<shard>/api/v1/runs -d '{
@@ -42,4 +42,25 @@ The same body is a schedule trigger (`docs/triggers.md`): `{"name": "fuzz-esror-
 
 The fault found: the key of the saved corpus was `run.tag` alone, the same for runs 1 and 2 (one commit, one day), so the grown corpus of run 2 was lost; the time of the save is in the key since run 3. The corpus of `FuzzFilebeat` went 113 (run 1), 148 (run 3), 166 (run 4) files. The unit test of the pipeline is `tests/unit/tfuzzpipeline.nim`.
 
-Not run: a Nim repository (no image with clang 18, LeakSanitizer or AddressSanitizer: a step Pod has no `CAP_SYS_PTRACE`), several repositories side by side on the three nodes, a run of hours, the weekly trigger, a corpus that came from the volume of another runner, the quota with all the repositories (the corpus of one is 0.02 MiB after four runs; the organisation's quota is 5 GiB and its other caches hold about 700 MB).
+Not run: a Nim repository through CiNim (see the next section for what is built and what was run), several repositories side by side on the three nodes, a run of hours, the weekly trigger, a corpus that came from the volume of another runner, the quota with all the repositories (the corpus of one is 0.02 MiB after four runs; the organisation's quota is 5 GiB and its other caches hold about 700 MB).
+
+## A Nim repository: the profile `sanitize` (D-121)
+
+A Nim fuzz run is built with clang and `-fsanitize=fuzzer,address,undefined`. AddressSanitizer brings LeakSanitizer, which stops the threads of its own process with `ptrace`; where `kernel.yama.ptrace_scope` is 2 (the Talos nodes) that needs `CAP_SYS_PTRACE`, and a Pod without it ends every run with `LeakSanitizer has encountered a fatal error` and no leak report. The leak check is never switched off (`detect_leaks=0` is not an answer), so the fuzz job of a Nim repository has the profile `sanitize`: a build Pod (root of a user namespace of its own, `hostUsers: false`, `RuntimeDefault` seccomp, every capability dropped but the build ones) with `SYS_PTRACE` added and the label `cinim.io/sanitize=on`. The capability inside a user namespace reaches the processes of the Pod and nothing of the node.
+
+What the cluster needs, once:
+
+1. **The shard has the build profile** (`build.enabled`), and the project is granted `sanitize` as it is granted `build`: `PUT /api/v1/organizations/<org>/projects/<path>/settings` with `{"allowed_profiles": ["build", "sanitize"]}` (the permission `profile.grant`; a group above the project may hold it for every project under it).
+2. **The job controller of the organisation is exempt from Pod Security by its exact user name**, because `baseline` refuses `SYS_PTRACE` for any Pod. In the API server's `PodSecurityConfiguration`:
+
+   ```yaml
+   exemptions:
+     usernames:
+       - system:serviceaccount:<org namespace>:cinim-job-controller
+   ```
+
+   (on Talos a `KubeAdmissionControlConfig` document named `PodSecurity` in the patch of the control planes; `kube-system` is added by Talos itself). Names are exact, there is no wildcard: a new organisation is a new line. Nothing but that account is exempt, and the admission policy of the chart still holds every Pod of the namespace: `SYS_PTRACE` only for a build Pod with the sanitize label, and, since the exemption takes the `baseline` floor away, no host namespaces, no `privileged`, no `hostPort`, no `procMount` other than `Default` and no `hostPath` for any Pod.
+3. **The policy of the chart is the new one** (`helm upgrade` of the shard): the older text refuses `SYS_PTRACE`. The text to try by hand is `deploy/examples/build-pods/policy.yaml`, and `deploy/examples/build-pods/test.sh` has the cases of the sanitize Pod.
+
+Run on 2026-12-23 on the TESTING cluster (the policy of the example text, dry-run as the job controller's account of a scratch namespace): a sanitize Pod with `CHOWN`, `SETFCAP` and `SYS_PTRACE` was admitted; the same with `SYS_ADMIN`, a build Pod with `SYS_PTRACE` and no label, an ordinary Pod with the label, a sanitize Pod without `hostUsers: false`, a `privileged` one, one with a `hostPath` and one with a `hostPort` were refused, and a sanitize Pod made by another account was refused (`only the job controller of the namespace may make a build Pod`). With the exemption in the API server (applied to the three control planes), the dry-run as the controller's account no longer stopped at Pod Security and was decided by the policy; as an administrator, who is not exempt, `SYS_PTRACE` is still refused by `baseline`. In a probe Pod of a scratch namespace of the privileged level, with `SYS_PTRACE`, LeakSanitizer reported a leak of 77 bytes with its line; without the capability it died with the fatal error above. **Not run:** a fuzz run of a Nim repository through `.ci/fuzz.lua` (`LANGUAGE=nim`) on a shard that has the new controller and policy, a run with the corpus restored from the previous one, the version of Nim that a repository pins when it is not 2.4.0 (its `fuzz.py` has to fetch it), and a second organisation.
+

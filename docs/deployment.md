@@ -271,7 +271,7 @@ Runs (what was run, when, and what it showed):
 ```
 
 The node needs `vm.mmap_rnd_bits` at 28 or less (the ASan hours), the Pod about two CPUs, and the node must stay up for the three days (a restart ends the run, as it does for the Buildbot one). Not checked yet: that the
-ordinary profile of the organisation lets LeakSanitizer work in the Pod (it needs `ptrace`, see `CAP_SYS_PTRACE` above).
+ordinary profile of the organisation lets LeakSanitizer work in the Pod (it needs `ptrace`, see `CAP_SYS_PTRACE` above; the profile `sanitize` of the build section gives a step Pod that capability, D-121, and the soak does not use it yet).
 
 ## The registry of the MVP stand
 
@@ -329,6 +329,8 @@ profiles and none of the capabilities beyond the six. A build downloads packages
 (and only they) may reach the public internet on ports 80, 443 and 22 (`build.internet`) and nothing inside: the cluster's pods and services, the
 LAN and the metadata address stay closed (`build.internet.except`), as does everything else of the organisation's network rules (DNS and the log
 collector are open). It needs Kubernetes 1.30 or later (admission policies).
+
+**The `sanitize` profile (D-121)** is a build Pod with `SYS_PTRACE` added and the label `cinim.io/sanitize=on`, for a run under LeakSanitizer (a fuzz run of a Nim repository, docs/fuzzing.md): the policy lets that capability through only to a build Pod with the label, and the profile is granted to a project (`allowed_profiles`) as `build` is. `baseline` refuses `SYS_PTRACE`, so the cluster must exempt the job controller of each organisation from Pod Security by its exact user name (`system:serviceaccount:<namespace>:cinim-job-controller` in the `exemptions.usernames` of the API server's `PodSecurityConfiguration`; on Talos a `KubeAdmissionControlConfig` document of the control planes). The policy then also holds every Pod of the namespace to what `baseline` forbids (host namespaces, `privileged`, `hostPort`, `procMount`, `hostPath`). Without the exemption a sanitize Pod is refused by Pod Security.
 
 It needs `user.max_user_namespaces` raised on the nodes (Talos: `machine.sysctls`). A registry or a package proxy at a private address, which
 `build.internet` keeps closed, is opened with `build.egress`, a list of NetworkPolicy egress rules. For a registry in the cluster:

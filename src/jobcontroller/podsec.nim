@@ -6,11 +6,18 @@
 ##                   installed on the nodes, the capabilities of the image (newuidmap is setuid)
 ## The admission policy of the chart (deploy/examples/build-pods/policy.yaml) holds both to the same limits: only this controller may make
 ## a build Pod, it must have `hostUsers: false`, one of the two seccomp profiles and no more than the six capabilities of `buildCaps`.
+## A step of the `sanitize` profile (a fuzz or test run under LeakSanitizer) is a build Pod of the first class with one more capability, SYS_PTRACE, and the label
+## `cinim.io/sanitize=on` that the policy asks for before it lets that capability through: LeakSanitizer stops the threads of its own process with ptrace, which
+## needs the capability where `kernel.yama.ptrace_scope` is 2 (Talos). Inside a user namespace the capability reaches only the processes of the Pod itself. It is
+## always the first class (root, RuntimeDefault), whatever the shard's class of builds, and it is a build Pod for everything else (the labels the network policies select).
 import std/[json, strutils, sequtils]
 
 const
   buildLabel* = "cinim.io/profile"
   buildProfile* = "build"
+  sanitizeProfile* = "sanitize"
+  sanitizeLabel* = "cinim.io/sanitize"
+  sanitizeCap* = "SYS_PTRACE"
   deployProfile* = "deploy"
   userNsProfile* = "profiles/cinim-userns.json"       ## relative to the kubelet's seccomp directory, as `localhostProfile` wants it
   defaultBuildEphemeral* = "10Gi"
@@ -42,10 +49,11 @@ func buildSettings*(enabled: string; caps, memoryLimit, seccomp: string; ephemer
                 cpuLimit: (if cpuLimit.len > 0: cpuLimit else: defaultBuildCpuLimit),
                 localhost: seccomp == "Localhost")
 
-func podSecurity*(b: BuildSettings; build: bool; deploy = false): PodSecurity =
+func podSecurity*(b: BuildSettings; build: bool; deploy = false; sanitize = false): PodSecurity =
   ## a step that asks for the build profile on a shard without one is an ordinary Pod (the core refuses it earlier). A step of the deploy profile
   ## (D-48) is an ordinary Pod in every respect of security, and differs by one label, which the network policies of its namespace select:
-  ## only a deploy Pod may reach the targets of a deployment.
+  ## only a deploy Pod may reach the targets of a deployment. `sanitize` (a build Pod with SYS_PTRACE, above) is a kind of build, and means nothing without it.
+  let build = build or sanitize
   if not (build and b.enabled):
     return PodSecurity(
       podCtx: %*{"runAsNonRoot": true, "runAsUser": 1000, "fsGroup": 1000, "seccompProfile": {"type": "RuntimeDefault"}},
@@ -55,6 +63,11 @@ func podSecurity*(b: BuildSettings; build: bool; deploy = false): PodSecurity =
   let resources = %*{"requests": {"cpu": b.cpuRequest, "memory": "512Mi", "ephemeral-storage": "1Gi"},
                      "limits": {"cpu": b.cpuLimit, "memory": b.memoryLimit, "ephemeral-storage": b.ephemeralLimit}}
   let labels = %*{buildLabel: buildProfile}
+  if sanitize:
+    labels[sanitizeLabel] = %"on"
+    return PodSecurity(
+      podCtx: %*{"runAsUser": 0, "fsGroup": 1000, "seccompProfile": {"type": "RuntimeDefault"}},
+      containerCtx: %*{"capabilities": {"drop": ["ALL"], "add": b.caps & @[sanitizeCap]}}, resources: resources, hostUsers: false, labels: labels)
   if b.localhost:
     PodSecurity(
       podCtx: %*{"runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000, "seccompProfile": {"type": "Localhost", "localhostProfile": userNsProfile}},

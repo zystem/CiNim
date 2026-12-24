@@ -107,7 +107,7 @@ var shard {.threadvar.}: ShardSettings
 proc applyShardSettings*(s: ShardSettings) = shard = s
 
 proc podBody(r: PodRequest): JsonNode =
-  let sec = podsec.podSecurity(shard.build, r.build, r.deploy)
+  let sec = podsec.podSecurity(shard.build, r.build, r.deploy, r.sanitize)
   let shimMount = %*{"name": "shim", "mountPath": "/cicd/shim", "readOnly": true}
   let vol = runvolume.podVolume(shard.volume, r.runId, r.image, shimMount, sec.containerCtx, sec.resources, r.volume, r.shm)
   result = %*{

@@ -88,6 +88,11 @@ suite "creating Pods":
     check withAccount.deploy and withAccount.deployAccount == "deploy-test1"
     check buildRequest(cfg, StartRequest(runId: "s1_a", seq: 0, attempt: 1, image: "x", profile: "build", serviceAccount: "deploy-test1")).deployAccount == ""
     check buildRequest(cfg, StartRequest(runId: "s1_a", seq: 0, attempt: 1, image: "x", serviceAccount: "deploy-test1")).deployAccount == ""
+  test "a step of the sanitize profile is a sanitize request and not a build or deploy one, and never has a token of the cluster":
+    let r = buildRequest(cfg, StartRequest(runId: "s1_a", seq: 0, attempt: 1, image: "x", profile: "sanitize", serviceAccount: "deploy-test1"))
+    check r.sanitize and not r.build and not r.deploy and r.deployAccount == ""
+    check not buildRequest(cfg, StartRequest(runId: "s1_a", seq: 0, attempt: 1, image: "x", profile: "build")).sanitize
+    check not buildRequest(cfg, StartRequest(runId: "s1_a", seq: 0, attempt: 1, image: "x")).sanitize
   test "a step of the build profile is a build request, any other is not (D-42)":
     check buildRequest(cfg, StartRequest(runId: "s1_a", seq: 0, attempt: 1, image: "x", profile: "build")).build
     check not buildRequest(cfg, StartRequest(runId: "s1_a", seq: 0, attempt: 1, image: "x")).build

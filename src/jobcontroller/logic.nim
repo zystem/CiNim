@@ -25,7 +25,7 @@ type
     started*: bool
 
   StartRequest* = object
-    runId*, image*, optsJson*, profile*: string       ## profile: "" = ordinary, "build" = an image build (D-42)
+    runId*, image*, optsJson*, profile*: string       ## profile: "" = ordinary, "build" = an image build (D-42), "sanitize" = a build Pod that may ptrace
     serviceAccount*: string                           ## D-115: the account a Pod of the deploy profile runs as, with its token ("" = no token)
     seq*, attempt*: int
     command*: seq[string]
@@ -90,7 +90,7 @@ proc buildRequest*(cfg: Config; r: StartRequest): PodRequest =
   cmd.add "--"
   cmd.add (if r.command.len > 0: r.command else: @["sh", "-c", "true"])
   PodRequest(name: podName(r.runId, r.seq, r.attempt), image: r.image, runId: r.runId, volume: r.volume, cmd: cmd, logging: logging,
-             spoolBytes: spool, build: r.profile == "build", deploy: r.profile == "deploy", deployAccount: deployAccount(r.profile == "deploy", r.profile == "build", r.serviceAccount), shm: shmSize(r.optsJson), env: r.env, secrets: (if r.stepToken.len > 0: r.secretNames else: @[]))
+             spoolBytes: spool, build: r.profile == "build", sanitize: r.profile == "sanitize", deploy: r.profile == "deploy", deployAccount: deployAccount(r.profile == "deploy", r.profile in ["build", "sanitize"], r.serviceAccount), shm: shmSize(r.optsJson), env: r.env, secrets: (if r.stepToken.len > 0: r.secretNames else: @[]))
 
 proc startPod*(be: Backend; st: CtrlState; cfg: Config; r: StartRequest; now: int64): CreateOutcome =
   ## State first, Pod second: a controller that dies in between leaves a row for a Pod that may not exist (the poll finds

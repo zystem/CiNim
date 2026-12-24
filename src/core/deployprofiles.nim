@@ -16,7 +16,7 @@ import schema
 const
   maxDeployProfilesPerOrg* = 20
   allNamespaces* = "*"                                         ## the profile may deploy into every namespace (the operator binds its account with a ClusterRoleBinding)
-  reservedProfileNames* = ["default", "build", "deploy"]      ## the words of `profile =` that are not a name of an organisation's own
+  reservedProfileNames* = ["default", "build", "deploy", "sanitize"]      ## the words of `profile =` that are not a name of an organisation's own
 
 type
   DeployProfile* = object
@@ -69,7 +69,7 @@ proc deployProfileNamed*(c: var RqClient; tenantId, name: string): tuple[found: 
 proc putDeployProfile*(c: var RqClient; tenantId, name: string; j: JsonNode; now: int64): tuple[error: string, status: int, created: bool] =
   ## Makes the profile `name` of the organisation or changes it (a field that is left out keeps its value; an empty `service_account` takes the token away).
   ## `status` is 0 or the HTTP status to answer with when `error` is set.
-  if not validDeployProfileName(name): return ("a deploy profile is named by lowercase letters, digits, - and _, starting with a letter, at most 40; default, build and deploy are the built-in words", 400, false)
+  if not validDeployProfileName(name): return ("a deploy profile is named by lowercase letters, digits, - and _, starting with a letter, at most 40; default, build, deploy and sanitize are the built-in words", 400, false)
   if j == nil or j.kind != JObject: return ("a JSON object is required", 400, false)
   let have = c.deployProfileNamed(tenantId, name)
   var p = if have.found: have.profile else: DeployProfile(id: newId(), tenantId: tenantId, name: name, createdAt: now, serviceAccount: "deploy-" & name)

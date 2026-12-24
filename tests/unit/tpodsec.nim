@@ -1,6 +1,6 @@
 ## D-42: the security class of a step Pod. An ordinary step stays as it was; a step of the build profile is a build Pod, which the
 ## admission policy of the chart (deploy/examples/build-pods/policy.yaml) lets through, and only in the two classes tested here.
-import std/[unittest, json]
+import std/[unittest, json, strutils, os]
 import ../../src/jobcontroller/podsec
 
 let kaniko = buildSettings("on", "", "", "")
@@ -28,6 +28,24 @@ suite "D-42 the Pod of a step":
     check $s.containerCtx["capabilities"]["add"] == """["CHOWN","DAC_OVERRIDE","FOWNER","SETUID","SETGID","SETFCAP"]"""
     check s.containerCtx["capabilities"]["drop"][0].getStr == "ALL"
     check s.resources["limits"]["memory"].getStr == "4Gi"
+  test "the sanitize class: a build Pod of the first class with SYS_PTRACE added to the six capabilities, and the label the policy asks for":
+    let s = podSecurity(kaniko, false, sanitize = true)
+    check s.labels["cinim.io/profile"].getStr == "build" and s.labels["cinim.io/sanitize"].getStr == "on" and not s.hostUsers
+    check s.podCtx["runAsUser"].getInt == 0 and s.podCtx["seccompProfile"]["type"].getStr == "RuntimeDefault"
+    check $s.containerCtx["capabilities"]["add"] == """["CHOWN","DAC_OVERRIDE","FOWNER","SETUID","SETGID","SETFCAP","SYS_PTRACE"]"""
+    check s.containerCtx["capabilities"]["drop"][0].getStr == "ALL" and not s.containerCtx.hasKey("privileged")
+    check s.resources["limits"]["memory"].getStr == "4Gi"
+    # the capability list is the operator's plus SYS_PTRACE, and is never added to a build Pod that did not ask for it
+    check $podSecurity(buildSettings("on", "CHOWN", "", ""), false, sanitize = true).containerCtx["capabilities"]["add"] == """["CHOWN","SYS_PTRACE"]"""
+    check "SYS_PTRACE" notin $podSecurity(kaniko, true).containerCtx and not podSecurity(kaniko, true).labels.hasKey("cinim.io/sanitize")
+  test "the sanitize class is the first class on a shard whose builds are rootless: LeakSanitizer needs root of the user namespace":
+    let s = podSecurity(rootless, false, sanitize = true)
+    check s.podCtx["runAsUser"].getInt == 0 and s.podCtx["seccompProfile"]["type"].getStr == "RuntimeDefault"
+    check "SYS_PTRACE" in $s.containerCtx["capabilities"]["add"] and "CHOWN" in $s.containerCtx["capabilities"]["add"]
+    check s.resources["limits"]["memory"].getStr == "8Gi"
+  test "a sanitize step on a shard without the build profile is an ordinary Pod: no capability, no label":
+    let s = podSecurity(buildSettings("off", "", "", ""), false, sanitize = true)
+    check s.labels.len == 0 and s.podCtx["runAsNonRoot"].getBool and "SYS_PTRACE" notin $s.containerCtx and s.hostUsers
   test "the rootless class: user 1000 under the Localhost profile of the cluster, still a user namespace of its own":
     let s = podSecurity(rootless, true)
     check s.labels["cinim.io/profile"].getStr == "build" and not s.hostUsers
@@ -47,3 +65,23 @@ suite "D-42 the Pod of a step":
   test "the operator's capabilities and memory limit are used by the Kaniko class":
     let s = podSecurity(buildSettings("on", "CHOWN,SETUID", "2Gi", "RuntimeDefault"), true)
     check $s.containerCtx["capabilities"]["add"] == """["CHOWN","SETUID"]""" and s.resources["limits"]["memory"].getStr == "2Gi"
+
+suite "the admission policy holds the sanitize class to its limits":
+  let rules = proc (path: string): string =
+    ## the rules of a policy: from `variables:` to the end of the policy object (the binding after it is not a rule)
+    let text = readFile(currentSourcePath().parentDir.parentDir.parentDir / path)
+    let a = text.find("\n  variables:")
+    let b = text.find("\n---", a)
+    doAssert a > 0 and b > a, path
+    text[a ..< b]
+  let chart = rules("deploy/charts/cinim-shard/templates/build-pod-policy.yaml")
+  let example = rules("deploy/examples/build-pods/policy.yaml")
+  test "the chart and the example hold the same rules (the chart's is the one that runs, the example is the one to try by hand)":
+    check chart == example
+  test "SYS_PTRACE is allowed only to a build Pod with the sanitize label, and the label is the one the controller sets":
+    check "variables.isSanitize && x == 'SYS_PTRACE'" in chart
+    check chart.count("SYS_PTRACE") == 3        # the comment above the floor rules, the rule and its message
+    check "'cinim.io/sanitize'] == 'on'" in chart and "variables.isBuild && has(object.metadata.labels)" in chart
+    check podSecurity(buildSettings("on", "", "", ""), false, sanitize = true).labels[sanitizeLabel].getStr == "on" and sanitizeCap == "SYS_PTRACE"
+  test "every Pod is held to what baseline forbids, for a cluster that exempts the controller from Pod Security":
+    for word in ["hostNetwork", "hostPID", "hostIPC", "privileged", "hostPort", "procMount", "hostPath"]: check word in chart
