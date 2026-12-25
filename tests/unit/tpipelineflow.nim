@@ -15,9 +15,10 @@ type Flow = object
   copies: seq[string]              ## the images that were copied to the other registries (`crane copy`)
   tags: seq[string]                ## the tag of every image that was built (the first `--destination`)
   testEnv: string                  ## COMPONENTS and CHANGED_TESTS of the job of the tests
+  soakProfile, soakEnv: string     ## the profile of the job that runs `tools/soak/run72.sh`, and its options (SOAK_HOURS)
   status: string
 
-proc flow(prepOutputs: string; base = ""; retagged: seq[(string, bool)] = @[]; deploy = false; login = false; present: seq[string] = @[]; pushAlso = ""; build = true; tag = ""; test = true): Flow =
+proc flow(prepOutputs: string; base = ""; retagged: seq[(string, bool)] = @[]; deploy = false; login = false; present: seq[string] = @[]; pushAlso = ""; build = true; tag = ""; test = true; soak = false): Flow =
   ## `prepOutputs`: the lines the first step answers (name=value). `base`: what the platform tells (run.source.base). `retagged`: for which component the retag finds an image (a component not named
   ## is found, when none is named all are)
   var answer = initHashSet[string]()
@@ -69,6 +70,9 @@ proc flow(prepOutputs: string; base = ""; retagged: seq[(string, bool)] = @[]; d
       if "Dockerfile.deps " in cmd: res.depsImage = true
       if "Dockerfile.test " in cmd: res.testImage = true
       return some("0" & aDigest)
+    if "tools/soak/run72.sh" in cmd:
+      res.soakProfile = parts[2]
+      res.soakEnv = opts
     if "tools/test/run.sh" in cmd:
       res.tests = true
       for k in ["COMPONENTS", "CHANGED_TESTS"]:
@@ -89,6 +93,7 @@ proc flow(prepOutputs: string; base = ""; retagged: seq[(string, bool)] = @[]; d
   if not build: params.add ("BUILD", "false")
   if not test: params.add ("TEST", "false")
   if tag.len > 0: params.add ("TAG", tag)
+  if soak: params.add [("SOAK", "true"), ("BUILD", "false"), ("TEST", "false"), ("LINT", "false")]
   if base.len > 0: params.add [("@source.repository", "https://x/r.git"), ("@source.commit", "c"), ("@source.path", ".ci/pipeline.lua"), ("@source.base", base)]
   let r = execute(sb, j, script, host, runId = "flow", params = params)
   res.status = $r.status & (if r.message.len > 0: ": " & r.message else: "")
@@ -230,3 +235,11 @@ suite "the tag of the images is the platform's run.tag unless the pipeline is to
     let f = flow(common, tag = "v1.2.3")
     check "v1.2.3" in f.tags and not f.tags.anyIt(it.startsWith("2026"))
 
+
+suite "the soak (NFR-013) in the pipeline":
+  test "SOAK runs tools/soak/run72.sh in a job of the sanitize profile, so that LeakSanitizer can stop the threads of its process (ptrace), for the hours asked":
+    let f = flow(common, soak = true)
+    check f.status.startsWith("esDone")
+    check f.soakProfile == "sanitize" and "\"SOAK_HOURS\":\"72\"" in f.soakEnv
+  test "without SOAK there is no soak step":
+    check flow(common).soakProfile == ""

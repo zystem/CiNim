@@ -106,7 +106,8 @@ exit $rc
 
 -- The soak (NFR-013, tools/soak/run72.sh: the release harness continuously and the ASan/LSan harness in hourly runs; parameter SOAK, a schedule trigger makes it weekly): one step in the image built from
 -- tools/soak/Dockerfile, as long as the hours say (72). A step may be as long as a week, and the shard's default is 24 h (the project's max_step_timeout_seconds must allow it: docs/deployment.md, "The 72 h soak"). The step fails when the release
--- run does not end with `SOAK OK` (RSS growth after the warm-up within 2 %) or an ASan hour does not end well, and its log is the report.
+-- run does not end with `SOAK OK` (RSS growth after the warm-up within 2 %) or an ASan hour does not end well, and its log is the report. The job is of the profile `sanitize` (D-121): the ASan hours run LeakSanitizer,
+-- which stops the threads of its own process with ptrace, and a Pod of the ordinary profile has no CAP_SYS_PTRACE (the run would end with `LeakSanitizer has encountered a fatal error`).
 local SOAK_RUN = [[
 set -eu
 cd /cinim
@@ -407,7 +408,7 @@ return ci.pipeline({
     -- the soak: the image of the harness, built for this commit, then the run (one step, 80 h at most here)
     if p.SOAK then
       checked_out('q', env, function(j) j:image(image("cinim-soak", "tools/soak/Dockerfile", tag, {})) end)
-      ci.single['s']{ image = pull .. "/cinim-soak:" .. tag, profile = "default", workspace = "isolated", env = { SOAK_HOURS = tostring(p.SOAK_HOURS) },
+      ci.single['s']{ image = pull .. "/cinim-soak:" .. tag, profile = "sanitize", workspace = "isolated", env = { SOAK_HOURS = tostring(p.SOAK_HOURS) },
                       timeout = tostring(p.SOAK_HOURS + 8) .. "h", body = function(j)
         j:run(step.sh['1']{ cmd = SOAK_RUN })
       end }
