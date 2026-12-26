@@ -85,3 +85,13 @@ No target crashed and no `crashes` folder had a file. Two things were found on t
 
 **Not run:** LeakSanitizer finding a planted leak through the `fuzz.py` of the repository in the Pod (it did in a probe Pod, with the leak's line); the check of `vm.mmap_rnd_bits` in the Pod (`fuzz.py` says it cannot read the file there, and the value on the nodes was not read in these runs); which Nim built each repository (the pins differ: nim-posixglob 2.2.4, nimgrpc 2.2.14, nim-globmatch 2.4.2; all of them built and fuzzed, with the image's 2.4.0 or the one their `fuzz.py` fetched, and this was not checked); several repositories side by side; runs of hours; the weekly triggers of the Nim repositories; a second organisation.
 
+## The corpora of the Buildbot (moving them)
+
+The Buildbot kept a corpus for each repository on its worker, and a copy of them is in its S3 store (`corpus-backup/<date>/fuzzall-<repository>.tar`, the tar of the folder of the repository: `<repository>/corpus/<target>/<input>` and `runs`, which is not taken). A fuzz run of CiNim starts from the seed corpus of the repository when the cache of the organisation has none, so a repository that moves would lose what the Buildbot found over the weeks. `.ci/corpus-import.lua` puts the backup into the cache:
+
+* **One run for each repository, in the project of the weekly triggers** (the cache belongs to a project: a corpus saved in `fuzz/blobgate` is not seen from `fuzz/weekly`). The launch parameters are `NAME` (the name of the corpus cache, the `NAME` of the weekly trigger), `DIR` (the folder of the repository in the tar), `URL` (a presigned address of the tar, good for an hour and for one object) and `SHA256` (the digest of the tar, which its manifest in the same store gives).
+* **The Pod** reads the tar with `wget`, checks the SHA-256 **before** it unpacks anything, unpacks only `<DIR>/corpus`, fails when there is no input in it, and saves the folder as the cache entry `fuzz-<NAME>-corpus-import-<time>`. The key begins with the prefix that `.ci/fuzz.lua` restores (`fuzz-<NAME>-corpus-`, the latest entry), so the next fuzz run of that name in that project starts from it and then saves its own. No token and no secret is in the Pod; the address is a launch parameter and is seen in the run for the hour that it is good for.
+* **The Buildbot's backup is only read**: nothing is written to its bucket and its worker volumes stay (`keep: true`) until the first full weekly run on CiNim has passed.
+
+`tests/unit/tcorpusimport.nim` checks the order (read, check the digest, unpack, save), the key and the refusal of a bad address or digest. **Not run:** the import itself on the cluster, and a fuzz run that restores an imported corpus.
+
