@@ -262,16 +262,14 @@ Runs (what was run, when, and what it showed):
 
 **Weekly, in CI (the other way; a soak that a rollout of CiNim can end).** The pipeline of the repository (`.ci/pipeline.lua`) runs the same soak as one step with the parameter `SOAK=true`: it builds the image of `tools/soak/Dockerfile` for the commit, then runs
 `tools/soak/run72.sh` in it for `SOAK_HOURS` (72) hours; the log of the step is the report (the summary of `summarize.sh`, one row of the release CSV an hour), and the step fails on the same verdict (`tools/soak/verdict.sh`). A step may be a week long at most, and the shard's default is 24 hours (the soak needs 80): the project must allow it first (the settings page of the UI, "Longest step", or
-`PUT /api/v1/organizations/<org>/projects/<path>/settings {"max_step_timeout_seconds": 288000}`; permission `limits.configure`). A schedule trigger makes it weekly (`0 18 * * 5`: from Friday evening, over the weekend), and
-`skip` keeps a second one from starting while the first still runs:
+`PUT /api/v1/organizations/<org>/projects/<path>/settings {"max_step_timeout_seconds": 288000}`; permission `limits.configure`). A schedule trigger makes it weekly, and `abort_newest` keeps a second one from starting while the first still runs. **Where it runs (the owner, 2026-12-25): on CiNim**, every week from Monday 06:00 UTC to Thursday (`0 6 * * 1`, the trigger `soak-weekly` of the project `cinim`), since the Buildbot that ran it is switched off. The step is of the profile `sanitize` (D-121: the ASan hours run LeakSanitizer, which needs `ptrace`), so the project must allow that profile (`allowed_profiles`) as well as the longest step. **A rollout of the shard during those three days can end the run** (a restart of the core or of the controller; not checked what a step Pod does then): roll out outside Monday to Thursday, or wait for the soak to end.
 
 ```json
-{"name": "soak-weekly", "kind": "schedule", "schedule": "0 18 * * 5", "project": "<path>", "concurrency": "skip",
- "params": {"REGISTRY": "<host:port>", "SOAK": "true", "BUILD": "false", "TEST": "false", "LINT": "false", "ASAN": "false"}}
+{"name": "soak-weekly", "kind": "schedule", "schedule": "0 6 * * 1", "project": "<path>", "concurrency": "abort_newest",
+ "params": {"REGISTRY": "<host:port>", "SOAK": "true", "BUILD": "false", "TEST": "false", "LINT": "false", "ASAN": "false", "DEPLOY": "false"}}
 ```
 
-The node needs `vm.mmap_rnd_bits` at 28 or less (the ASan hours), the Pod about two CPUs, and the node must stay up for the three days (a restart ends the run, as it does for the Buildbot one). Not checked yet: that the
-ordinary profile of the organisation lets LeakSanitizer work in the Pod (it needs `ptrace`, see `CAP_SYS_PTRACE` above; the profile `sanitize` of the build section gives a step Pod that capability, D-121, and the soak does not use it yet).
+The node needs `vm.mmap_rnd_bits` at 28 or less (the ASan hours), the Pod about two CPUs, and the node must stay up for the three days (a restart ends the run, as it does for the Buildbot one). Not checked yet: that LeakSanitizer works in the soak's Pod (the profile `sanitize` of the build section gives a step Pod `ptrace`, D-121, and the soak step uses it since 2026-12-25; the probe Pod and the fuzz runs showed it works, a whole soak has not run), and that the Pod's limits (4 cores, 4 GiB of memory, 10 GiB of ephemeral storage by default) are enough for three days of the two harnesses.
 
 ## The registry of the MVP stand
 
