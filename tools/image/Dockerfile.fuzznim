@@ -7,7 +7,7 @@
 # One Nim version (2.4.0, the one of nim-upstream used by tools/image/Dockerfile.test); a program that pins another one fetches it itself (its fuzz.py checks the version).
 # Made once per hash of this file (`fuzz-nim:<hash>`).
 FROM ghcr.io/zystem/nim-upstream:2.4.0@sha256:90010b41fe07ef09c9f489062cf04e5b7cbbeeafb03d90058588deab46f2798c AS nim
-FROM ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
