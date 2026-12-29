@@ -35,6 +35,6 @@ dependencies:
     condition: logs.enabled
   - name: victoria-logs-agent
     alias: vlagent
-    version: 0.2.10
+    version: 0.2.14
     repository: https://victoriametrics.github.io/helm-charts
     condition: logs.enabled
