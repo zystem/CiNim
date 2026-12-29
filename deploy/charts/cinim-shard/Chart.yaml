@@ -25,12 +25,12 @@ dependencies:
   # the log circuit (D-27, DAT-010): two independent VictoriaLogs nodes fed by one vlagent; official charts
   - name: victoria-logs-single
     alias: victorialogs-0
-    version: 0.13.10
+    version: 0.13.16
     repository: https://victoriametrics.github.io/helm-charts
     condition: logs.enabled
   - name: victoria-logs-single
     alias: victorialogs-1
-    version: 0.13.10
+    version: 0.13.16
     repository: https://victoriametrics.github.io/helm-charts
     condition: logs.enabled
   - name: victoria-logs-agent
