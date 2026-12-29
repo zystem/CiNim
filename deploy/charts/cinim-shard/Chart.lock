@@ -10,12 +10,12 @@ dependencies:
   version: 2.0.0
 - name: victoria-logs-single
   repository: https://victoriametrics.github.io/helm-charts
-  version: 0.13.10
+  version: 0.13.16
 - name: victoria-logs-single
   repository: https://victoriametrics.github.io/helm-charts
-  version: 0.13.10
+  version: 0.13.16
 - name: victoria-logs-agent
   repository: https://victoriametrics.github.io/helm-charts
   version: 0.2.10
-digest: sha256:1524d36d54e012146904a991337c60e3935fb8d01efe9fa4f7f46ba84b6524fb
-generated: "2026-11-05T16:40:34.392797924+02:00"
+digest: sha256:0ef2c34d16ad4f26b98661d0d9d7f4fa59ee7171bdff25a08e7e0ec30170e4ef
+generated: "2026-12-29T21:21:19.568314308Z"
