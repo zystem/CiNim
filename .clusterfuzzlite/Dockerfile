@@ -1,7 +1,7 @@
 # ClusterFuzzLite (https://google.github.io/clusterfuzzlite/): the image that builds the fuzz targets of tests/fuzz/targets.nim for the workflows cflite_pr.yml and cflite_batch.yml.
 # The builder is Google's (clang, libFuzzer and the sanitizers of the version that ClusterFuzzLite runs them with), pinned by digest. Nim is the one of the tests' image (tools/image/Dockerfile.test),
 # copied from the same pinned image so that the compiler is one everywhere (Nim is one version in the project). The targets link zlib, OpenSSL (libcrypto) and, because nimgrpc does, a static nghttp2.
-FROM ghcr.io/zystem/nim-upstream:2.4.0@sha256:90010b41fe07ef09c9f489062cf04e5b7cbbeeafb03d90058588deab46f2798c AS nim
+FROM ghcr.io/zystem/nim-upstream:2.4.2@sha256:1ea3d38e4ac7d2ec0ea304c0f8ca923cdcbe3d94953dc93ccac5e3541e28ec73 AS nim
 
 FROM gcr.io/oss-fuzz-base/base-builder:ubuntu-24-04@sha256:5c9ca0aedf9137c79c36219a47904393c3a0dcfd9ac3ae0d6cefd47a69ce482b
 COPY --from=nim /opt/nim /opt/nim

@@ -4,9 +4,9 @@
 # The step runs as root in a user namespace of its own (the build profile). LeakSanitizer stops the threads of its own process with ptrace, which a Pod without CAP_SYS_PTRACE
 # cannot do where kernel.yama.ptrace_scope is 2: the run then ends with "LeakSanitizer has encountered a fatal error" and never counts as a pass (docs/fuzzing.md).
 # curl and zlib1g-dev are here for nimgrpc: its tools/build-nghttp2.sh downloads nghttp2 with curl, and its seed maker includes zlib.h (found 2026-12-24: the runs ended `curl: not found`, then `zlib.h: No such file`).
-# One Nim version (2.4.0, the one of nim-upstream used by tools/image/Dockerfile.test); a program that pins another one fetches it itself (its fuzz.py checks the version).
+# One Nim version (2.4.2, the one of nim-upstream used by tools/image/Dockerfile.test); a program that pins another one fetches it itself (its fuzz.py checks the version).
 # Made once per hash of this file (`fuzz-nim:<hash>`).
-FROM ghcr.io/zystem/nim-upstream:2.4.0@sha256:90010b41fe07ef09c9f489062cf04e5b7cbbeeafb03d90058588deab46f2798c AS nim
+FROM ghcr.io/zystem/nim-upstream:2.4.2@sha256:1ea3d38e4ac7d2ec0ea304c0f8ca923cdcbe3d94953dc93ccac5e3541e28ec73 AS nim
 FROM ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \

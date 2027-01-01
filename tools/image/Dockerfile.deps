@@ -1,8 +1,8 @@
 # The libraries every binary of the platform is built with (libsodium, nghttp2, the nimble packages), as one image: `cinim-deps:<hash>`, made once
 # (tools/image/kaniko-build.sh, deploy/examples/self-build, tools/image/build-local.sh) and named by the components' Dockerfiles with `--build-arg DEPS_IMAGE=`. The hash is
 # that of this file, cinim.nimble and cinim.lock: the three things the image is made of.
-# Nim 2.4.0 on Alpine, made by github.com/zystem/nim-alpine (the official Alpine images stopped at 2.2.6, whose httpclient is wrong for https through a proxy: see CLAUDE.md)
-FROM ghcr.io/zystem/nim:2.4.0-alpine@sha256:3c12111aec6f5dcc5e5b425cb1b1a81f37435d4ef1d84fa45d6e45aae55b8295
+# Nim 2.4.2 on Alpine, made by github.com/zystem/nim-pkg (the official Alpine images stopped at 2.2.6, whose httpclient is wrong for https through a proxy: see CLAUDE.md)
+FROM ghcr.io/zystem/nim:2.4.2-alpine@sha256:cf5ea1b07d979a70b8dc0aec4481981bd345ddbc9306c3092d703e2e565f93d4
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 RUN apk add --no-cache bash coreutils upx g++ make cmake git autoconf automake libtool linux-headers curl openssl-dev openssl-libs-static \
     zlib-dev zlib-static sqlite-dev sqlite-static ca-certificates xz
